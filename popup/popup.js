@@ -1,556 +1,511 @@
-// Popup script cho HideBox Chrome Extension
+// HideBox popup: view and manage what is hidden on the current site
+const $ = (id) => document.getElementById(id);
+const plural = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
+
 class HideBoxPopup {
     constructor() {
-        this.currentDomain = '';
-        this.domainRules = [];
-        this.isSelectionMode = false;
-        this.snoozeTimeout = null;
+        this.tab = null;
+        this.domain = '';
+        this.rules = [];
+        this.applyToSubdomains = false;
+        this.inherited = null; // {domain, count} when a parent domain's rules apply
+        this.pausedUntil = 0;
+        this.isPicking = false;
+        this.stats = null; // Map of rule id -> elements matched on the page
+        this.noticeTimer = null;
 
-        this.initializeElements();
         this.attachEventListeners();
-        this.loadCurrentDomain();
-    }
-
-    initializeElements() {
-        // Main controls
-        this.toggleSelectionBtn = document.getElementById('toggle-selection');
-        this.snoozeBtn = document.getElementById('snooze-btn');
-        this.snoozeDropdown = document.getElementById('snooze-dropdown');
-
-        // Rules list
-        this.rulesList = document.getElementById('rules-list');
-        this.emptyState = document.getElementById('empty-state');
-        this.ruleCount = document.getElementById('rule-count');
-
-        // Domain settings
-        this.applySubdomainsCheckbox = document.getElementById('apply-subdomains');
-        this.currentDomainSpan = document.getElementById('current-domain');
-
-        // Action buttons
-        this.exportBtn = document.getElementById('export-btn');
-        this.importBtn = document.getElementById('import-btn');
-        this.clearDomainBtn = document.getElementById('clear-domain-btn');
-        this.importFileInput = document.getElementById('import-file-input');
-
-        // Status
-        this.statusMessage = document.getElementById('status-message');
-
-        // Template
-        this.ruleItemTemplate = document.getElementById('rule-item-template');
+        this.initialize();
     }
 
     attachEventListeners() {
-        // Toggle selection mode
-        this.toggleSelectionBtn.addEventListener('click', () => {
-            this.toggleSelectionMode();
+        $('pick-btn').addEventListener('click', () => this.togglePicking());
+        $('clear-btn').addEventListener('click', () => this.askClearAll());
+        $('resume-btn').addEventListener('click', () => this.setPause(0));
+        $('pause-options').addEventListener('click', (event) => {
+            const minutes = Number(event.target.dataset.minutes);
+            if (minutes) this.setPause(minutes);
         });
+        $('subdomain-switch').addEventListener('click', () => this.toggleSubdomains());
+        $('export-btn').addEventListener('click', () => this.exportConfiguration());
+        $('import-btn').addEventListener('click', () => $('import-file').click());
+        $('import-file').addEventListener('change', (event) => this.readImportFile(event));
 
-        // Snooze functionality
-        this.snoozeBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            this.toggleSnoozeDropdown();
-        });
-
-        // Close dropdown when clicking outside
-        document.addEventListener('click', (e) => {
-            if (!this.snoozeBtn.contains(e.target) && !this.snoozeDropdown.contains(e.target)) {
-                this.snoozeDropdown.classList.remove('show');
+        chrome.runtime.onMessage.addListener((message) => {
+            if (message.action === 'selectionModeChanged') {
+                this.isPicking = message.enabled;
+                this.renderPickButton();
             }
         });
 
-        // Snooze options
-        this.snoozeDropdown.addEventListener('click', (e) => {
-            if (e.target.hasAttribute('data-minutes')) {
-                const minutes = parseInt(e.target.getAttribute('data-minutes'));
-                this.snoozeDomain(minutes);
-                this.snoozeDropdown.classList.remove('show');
-            }
-        });
-
-        // Domain settings
-        this.applySubdomainsCheckbox.addEventListener('change', () => {
-            this.updateDomainSettings();
-        });
-
-        // Export/Import
-        this.exportBtn.addEventListener('click', () => {
-            this.exportConfiguration();
-        });
-
-        this.importBtn.addEventListener('click', () => {
-            this.importFileInput.click();
-        });
-
-        this.importFileInput.addEventListener('change', (e) => {
-            this.importConfiguration(e);
-        });
-
-        // Clear domain
-        this.clearDomainBtn.addEventListener('click', () => {
-            this.clearDomainRules();
-        });
-
-        // Listen for messages from content script
-        chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-            this.handleMessage(message, sender, sendResponse);
+        chrome.storage.onChanged.addListener((changes, area) => {
+            if (area === 'sync' && this.domain && HideBoxStore.affects(changes, this.domain)) this.onRulesChanged();
         });
     }
 
-    async loadCurrentDomain() {
+    async initialize() {
         try {
             const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-            if (tab?.url) {
-                const url = new URL(tab.url);
-                this.currentDomain = url.hostname;
-                this.currentDomainSpan.textContent = this.currentDomain;
+            this.tab = tab;
 
-                await this.loadDomainData();
-                await this.checkSelectionMode();
-            }
-        } catch (error) {
-            console.error('Error loading current domain:', error);
-            this.showStatus('Không thể tải thông tin domain', 'error');
-        }
-    }
-
-    async loadDomainData() {
-        try {
-            const result = await chrome.storage.sync.get(['domains']);
-            const domains = result.domains || {};
-            const domainData = domains[this.currentDomain] || {
-                applyToSubdomains: false,
-                rules: [],
-                updatedAt: Date.now()
-            };
-
-            this.domainRules = domainData.rules || [];
-            this.applySubdomainsCheckbox.checked = domainData.applyToSubdomains || false;
-
-            this.renderRulesList();
-            this.updateRuleCount();
-        } catch (error) {
-            console.error('Error loading domain data:', error);
-            this.showStatus('Lỗi khi tải dữ liệu domain', 'error');
-        }
-    }
-
-    async saveDomainData() {
-        try {
-            const result = await chrome.storage.sync.get(['domains']);
-            const domains = result.domains || {};
-
-            domains[this.currentDomain] = {
-                applyToSubdomains: this.applySubdomainsCheckbox.checked,
-                rules: this.domainRules,
-                updatedAt: Date.now()
-            };
-
-            await chrome.storage.sync.set({ domains });
-
-            // Notify content script to update rules
-            const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-            if (tab?.id) {
-                await this.ensureContentScriptReady(tab.id);
-                chrome.tabs.sendMessage(tab.id, {
-                    action: 'updateRules',
-                    domain: this.currentDomain,
-                    rules: this.domainRules.filter(rule => rule.enabled)
-                }).catch(error => {
-                    console.warn('Failed to send rules update:', error);
-                });
-            }
-        } catch (error) {
-            console.error('Error saving domain data:', error);
-            this.showStatus('Lỗi khi lưu dữ liệu', 'error');
-        }
-    }
-
-    async toggleSelectionMode() {
-        try {
-            const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-            if (!tab?.id) {
-                this.showStatus('Không tìm thấy tab hiện tại', 'error');
+            if (!this.isSupportedUrl(tab?.url)) {
+                $('app').dataset.state = 'blocked';
                 return;
             }
 
-            // Check if tab URL is valid
-            if (!tab.url || (!tab.url.startsWith('http://') && !tab.url.startsWith('https://'))) {
-                this.showStatus('Extension không hoạt động trên trang này', 'error');
-                return;
-            }
+            this.domain = new URL(tab.url).hostname;
+            $('site-name').textContent = this.domain;
+            $('site-name').title = this.domain;
+            $('subdomain-pattern').textContent = `*.${this.domain}`;
 
-            // Show loading state
-            this.toggleSelectionBtn.disabled = true;
-            this.showStatus('Đang khởi động chế độ chọn...', 'info');
+            await this.loadData();
+            $('app').dataset.state = 'ready';
+            this.render();
+            setInterval(() => this.tickPause(), 1000);
 
-            // Ensure content script is injected before sending message
-            const isReady = await this.ensureContentScriptReady(tab.id);
-            
-            if (!isReady) {
-                this.showStatus('Không thể kết nối với trang web. Vui lòng tải lại trang.', 'error');
-                this.toggleSelectionBtn.disabled = false;
-                return;
-            }
+            this.showShortcut();
+            await this.refreshPageState();
+        } catch (error) {
+            console.error('HideBox: Error opening popup:', error);
+            this.notify('Couldn\'t read your data. Close this popup and open it again.');
+        }
+    }
 
-            this.isSelectionMode = !this.isSelectionMode;
+    isSupportedUrl(value) {
+        if (!value || !/^https?:/.test(value)) return false;
+        const { hostname, pathname } = new URL(value);
+        return hostname !== 'chromewebstore.google.com' &&
+            !(hostname === 'chrome.google.com' && pathname.startsWith('/webstore'));
+    }
 
-            const response = await chrome.tabs.sendMessage(tab.id, {
-                action: 'toggleSelectionMode',
-                enabled: this.isSelectionMode
-            }).catch(error => {
-                console.error('Failed to send toggle message:', error);
-                this.showStatus('Lỗi khi gửi message đến content script', 'error');
-                this.isSelectionMode = !this.isSelectionMode; // Revert
-                return null;
+    /* Data */
+
+    async loadData() {
+        const { snooze = {} } = await chrome.storage.local.get('snooze');
+        this.pausedUntil = snooze[this.domain] || 0;
+        Object.assign(this, this.stateOf(await HideBoxStore.resolve(this.domain)));
+    }
+
+    /** @param site - result of HideBoxStore.resolve */
+    stateOf(site) {
+        const own = site && !site.inherited ? site.data : null;
+        const count = site?.inherited ? site.data.rules.filter((rule) => rule.enabled).length : 0;
+        return {
+            rules: own?.rules || [],
+            applyToSubdomains: Boolean(own?.applyToSubdomains),
+            inherited: count ? { domain: site.host, count } : null
+        };
+    }
+
+    async onRulesChanged() {
+        const next = this.stateOf(await HideBoxStore.resolve(this.domain));
+        // Same as what is showing means the popup wrote it: redrawing would only lose focus
+        if (JSON.stringify([next.rules, next.inherited]) === JSON.stringify([this.rules, this.inherited])) return;
+        Object.assign(this, next);
+        this.render();
+    }
+
+    async save() {
+        try {
+            await HideBoxStore.save(this.domain, {
+                applyToSubdomains: this.applyToSubdomains,
+                rules: this.rules
             });
-
-            this.updateSelectionButton();
-            this.toggleSelectionBtn.disabled = false;
-            
-            if (this.isSelectionMode) {
-                this.showStatus('✅ Đã bật chế độ chọn', 'success');
-            } else {
-                this.showStatus('Đã tắt chế độ chọn', 'info');
-            }
         } catch (error) {
-            console.error('Error toggling selection mode:', error);
-            this.showStatus('Lỗi khi chuyển chế độ chọn', 'error');
-            this.toggleSelectionBtn.disabled = false;
+            console.error('HideBox: Error saving:', error);
+            await this.loadData();
+            this.render();
+            this.notify(HideBoxStore.explain(error));
+            return false;
         }
+
+        await this.syncPage();
+        return true;
     }
 
-    async ensureContentScriptReady(tabId, retries = 3) {
-        console.log('Checking if content script is ready for tab', tabId);
-        
-        // Try to ping content script first
-        for (let i = 0; i < retries; i++) {
-            try {
-                const response = await chrome.tabs.sendMessage(tabId, { action: 'ping' });
-                if (response && response.pong) {
-                    console.log('Content script is ready');
-                    return true;
-                }
-            } catch (error) {
-                console.log(`Ping attempt ${i + 1} failed:`, error.message);
-            }
+    async syncPage() {
+        await this.send({ action: 'reloadRules' });
+        await this.loadStats();
+        this.renderStatus();
+        this.renderCounts();
+    }
 
-            // If not ready, request injection
-            if (i === 0) {
-                console.log('Content script not ready, requesting injection...');
-                try {
-                    const injectionResponse = await chrome.runtime.sendMessage({
-                        action: 'ensureContentScript',
-                        tabId: tabId
-                    });
-                    console.log('Injection response:', injectionResponse);
-                } catch (error) {
-                    console.error('Failed to request injection:', error);
-                }
-            }
+    /* Talking to the page */
 
-            // Wait before retry
-            await new Promise(resolve => setTimeout(resolve, 300 * (i + 1)));
+    send(message) {
+        return chrome.tabs.sendMessage(this.tab.id, message).catch(() => null);
+    }
+
+    async ensureContentScript() {
+        for (let attempt = 0; attempt < 3; attempt++) {
+            if ((await this.send({ action: 'ping' }))?.pong) return true;
+            if (attempt === 0) {
+                await chrome.runtime.sendMessage({ action: 'ensureContentScript', tabId: this.tab.id })
+                    .catch(() => null);
+            }
+            await new Promise((resolve) => setTimeout(resolve, 150 * (attempt + 1)));
         }
-
-        console.error('Content script failed to become ready after', retries, 'attempts');
         return false;
     }
 
-    async checkSelectionMode() {
-        try {
-            const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-            if (!tab?.id) return;
+    async refreshPageState() {
+        if (!await this.ensureContentScript()) return;
+        this.isPicking = Boolean((await this.send({ action: 'getSelectionMode' }))?.enabled);
+        await this.loadStats();
+        this.renderPickButton();
+        this.renderStatus();
+        this.renderCounts();
+    }
 
-            await this.ensureContentScriptReady(tab.id);
+    async loadStats() {
+        const stats = await this.send({ action: 'getStats' });
+        this.stats = stats?.ruleStats
+            ? new Map(stats.ruleStats.map((item) => [item.rule.id, item.elementCount]))
+            : null;
+    }
 
-            const response = await chrome.tabs.sendMessage(tab.id, {
-                action: 'getSelectionMode'
-            }).catch(() => null);
+    async togglePicking() {
+        $('pick-btn').disabled = true;
+        const ready = await this.ensureContentScript();
+        const response = ready && await this.send({
+            action: 'toggleSelectionMode',
+            enabled: !this.isPicking
+        });
+        $('pick-btn').disabled = false;
 
-            if (response && typeof response.enabled === 'boolean') {
-                this.isSelectionMode = response.enabled;
-                this.updateSelectionButton();
-            }
-        } catch (error) {
-            console.error('Error checking selection mode:', error);
+        if (response?.success) {
+            window.close(); // give the space and the keyboard back to the page
+            return;
         }
+        this.notify('This page isn\'t ready. Reload it and try again.', [
+            ['Reload page', () => {
+                chrome.tabs.reload(this.tab.id);
+                window.close();
+            }]
+        ], 0);
     }
 
-    updateSelectionButton() {
-        const icon = this.toggleSelectionBtn.querySelector('.btn-icon');
-        const text = this.toggleSelectionBtn.querySelector('.btn-text');
+    /* Rendering */
 
-        if (this.isSelectionMode) {
-            icon.className = 'btn-icon icon icon-lg icon-stop';
-            text.textContent = 'Tắt chế độ chọn';
-            this.toggleSelectionBtn.style.background = '#dc3545';
-        } else {
-            icon.className = 'btn-icon icon icon-lg icon-target';
-            text.textContent = 'Bật chế độ chọn';
-            this.toggleSelectionBtn.style.background = '';
-        }
+    get isPaused() {
+        return this.pausedUntil > Date.now();
     }
 
-    toggleSnoozeDropdown() {
-        this.snoozeDropdown.classList.toggle('show');
+    render() {
+        this.renderPickButton();
+        this.renderList();
+        this.renderPause();
+        $('subdomain-row').hidden = this.rules.length === 0;
+        $('subdomain-switch').setAttribute('aria-checked', String(this.applyToSubdomains));
     }
 
-    async snoozeDomain(minutes) {
-        try {
-            const until = Date.now() + (minutes * 60 * 1000);
-
-            const result = await chrome.storage.local.get(['snooze']);
-            const snooze = result.snooze || {};
-            snooze[this.currentDomain] = until;
-
-            await chrome.storage.local.set({ snooze });
-
-            // Notify content script
-            const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-            if (tab?.id) {
-                await this.ensureContentScriptReady(tab.id);
-                chrome.tabs.sendMessage(tab.id, {
-                    action: 'snoozeDomain',
-                    minutes: minutes
-                }).catch(error => {
-                    console.warn('Failed to notify content script about snooze:', error);
-                });
-            }
-
-            this.showStatus(`Đã tạm ngưng ${minutes} phút cho ${this.currentDomain}`, 'success');
-        } catch (error) {
-            console.error('Error snoozing domain:', error);
-            this.showStatus('Lỗi khi tạm ngưng domain', 'error');
-        }
+    renderPickButton() {
+        $('pick-label').textContent = this.isPicking ? 'Stop picking' : 'Pick an element to hide';
     }
 
-    renderRulesList() {
-        this.rulesList.innerHTML = '';
+    async showShortcut() {
+        const commands = await chrome.commands.getAll();
+        $('pick-key').textContent =
+            commands.find((command) => command.name === 'toggle-selection-mode')?.shortcut || '';
+    }
 
-        if (this.domainRules.length === 0) {
-            this.emptyState.style.display = 'block';
+    renderStatus() {
+        const status = $('site-status');
+        if (this.isPaused) {
+            status.textContent = `Paused, ${this.remainingText()}`;
             return;
         }
 
-        this.emptyState.style.display = 'none';
+        const enabled = this.rules.filter((rule) => rule.enabled).length;
+        const onPage = this.stats ? [...this.stats.values()].reduce((sum, n) => sum + n, 0) : null;
 
-        this.domainRules.forEach((rule, index) => {
-            const ruleElement = this.createRuleElement(rule, index);
-            this.rulesList.appendChild(ruleElement);
-        });
-    }
-
-    createRuleElement(rule, index) {
-        const template = this.ruleItemTemplate.content.cloneNode(true);
-        const ruleElement = template.querySelector('.rule-item');
-
-        ruleElement.setAttribute('data-rule-id', rule.id);
-        if (!rule.enabled) {
-            ruleElement.classList.add('disabled');
-        }
-
-        // Fill rule information
-        const selectorSpan = ruleElement.querySelector('.rule-selector');
-        const noteSpan = ruleElement.querySelector('.rule-note');
-        const tagSpan = ruleElement.querySelector('.rule-tag');
-
-        selectorSpan.textContent = rule.selector;
-        noteSpan.textContent = rule.note || 'Không có ghi chú';
-        tagSpan.textContent = this.getElementTagFromSelector(rule.selector);
-
-        // Set up controls
-        const toggleBtn = ruleElement.querySelector('.toggle-rule-btn');
-        const editBtn = ruleElement.querySelector('.edit-rule-btn');
-        const deleteBtn = ruleElement.querySelector('.delete-rule-btn');
-
-        // Toggle button
-        const toggleIcon = toggleBtn.querySelector('.toggle-icon');
-        toggleIcon.className = rule.enabled ? 'toggle-icon icon icon-eye' : 'toggle-icon icon icon-eye-off';
-        toggleBtn.title = rule.enabled ? 'Tắt rule' : 'Bật rule';
-
-        toggleBtn.addEventListener('click', () => {
-            this.toggleRule(rule.id);
-        });
-
-        // Edit button
-        editBtn.addEventListener('click', () => {
-            this.editRule(rule.id);
-        });
-
-        // Delete button
-        deleteBtn.addEventListener('click', () => {
-            this.deleteRule(rule.id);
-        });
-
-        return ruleElement;
-    }
-
-    getElementTagFromSelector(selector) {
-        // Extract tag name from selector for display
-        const match = selector.match(/^([a-zA-Z][a-zA-Z0-9]*)/);
-        return match ? match[1].toUpperCase() : 'ELEMENT';
-    }
-
-    updateRuleCount() {
-        const enabledCount = this.domainRules.filter(rule => rule.enabled).length;
-        this.ruleCount.textContent = `${enabledCount}/${this.domainRules.length}`;
-    }
-
-    async toggleRule(ruleId) {
-        const rule = this.domainRules.find(r => r.id === ruleId);
-        if (rule) {
-            rule.enabled = !rule.enabled;
-            await this.saveDomainData();
-            this.renderRulesList();
-            this.updateRuleCount();
+        if (!enabled && !this.inherited) {
+            status.textContent = this.rules.length ? 'Everything is showing' : 'Nothing hidden yet';
+        } else if (onPage) {
+            status.textContent = `Hiding ${plural(onPage, 'element')} on this page`;
+        } else if (onPage === 0) {
+            status.textContent = 'Nothing to hide on this page';
+        } else {
+            status.textContent = `${plural(enabled || this.inherited.count, 'item')} turned on`;
         }
     }
 
-    async editRule(ruleId) {
-        const rule = this.domainRules.find(r => r.id === ruleId);
-        if (rule) {
-            const newNote = prompt('Nhập ghi chú mới:', rule.note || '');
-            if (newNote !== null) {
-                rule.note = newNote.trim();
-                await this.saveDomainData();
-                this.renderRulesList();
+    remainingText() {
+        const seconds = Math.ceil((this.pausedUntil - Date.now()) / 1000);
+        return seconds < 60 ? `${seconds} sec left` : `${Math.ceil(seconds / 60)} min left`;
+    }
+
+    renderPause() {
+        const paused = this.isPaused;
+        $('app').classList.toggle('paused', paused);
+        $('pause-options').hidden = paused;
+        $('resume-btn').hidden = !paused;
+        $('pause-label').textContent = paused ? `Paused, ${this.remainingText()}` : 'Pause';
+        $('pause-row').hidden = !paused && this.rules.length === 0 && !this.inherited;
+        this.renderStatus();
+        this.renderCounts();
+    }
+
+    tickPause() {
+        if (!this.pausedUntil) return;
+        if (!this.isPaused) {
+            this.pausedUntil = 0;
+            this.refreshPageState();
+        }
+        this.renderPause();
+    }
+
+    renderList() {
+        const list = $('rules-list');
+        list.replaceChildren(...this.rules.map((rule) => this.createRow(rule)));
+
+        const isEmpty = this.rules.length === 0;
+        list.hidden = isEmpty;
+        $('rules-head').hidden = isEmpty;
+        $('empty').hidden = !isEmpty;
+        $('empty-text').textContent = this.inherited
+            ? `This page uses ${plural(this.inherited.count, 'hidden item')} from ${this.inherited.domain}. Open that site to make changes.`
+            : 'Use the button above, point at an ad, a sidebar or anything else in the way, then click it.';
+        this.renderCounts();
+    }
+
+    createRow(rule) {
+        const row = $('rule-template').content.cloneNode(true).querySelector('.rule');
+        const name = this.nameOf(rule);
+        row.dataset.id = rule.id;
+        row.classList.toggle('off', !rule.enabled);
+
+        this.fillThumb(row.querySelector('.thumb'), rule);
+
+        const nameButton = row.querySelector('.rule-name');
+        nameButton.textContent = name;
+        nameButton.addEventListener('click', () => this.editName(rule, nameButton));
+
+        const selector = row.querySelector('.rule-selector');
+        selector.textContent = rule.selector;
+        selector.title = rule.selector;
+
+        const toggle = row.querySelector('.switch');
+        toggle.setAttribute('aria-checked', String(rule.enabled));
+        toggle.setAttribute('aria-label', `Hide ${name}`);
+        toggle.title = rule.enabled ? 'Hidden. Click to show.' : 'Showing. Click to hide.';
+        toggle.addEventListener('click', () => this.toggleRule(rule, row, toggle));
+
+        const remove = row.querySelector('.rule-delete');
+        remove.setAttribute('aria-label', `Remove ${name}`);
+        remove.addEventListener('click', () => this.deleteRule(rule));
+
+        return row;
+    }
+
+    fillThumb(thumb, rule) {
+        if (!Array.isArray(rule.box)) {
+            // Rules from older versions have no position, so show the tag instead
+            thumb.textContent = rule.selector.match(/([a-z][a-z0-9]*)[^\s>]*$/i)?.[1].slice(0, 6) || '#';
+            return;
+        }
+        const [x, y, w, h] = rule.box;
+        const mark = document.createElement('i');
+        Object.assign(mark.style, { left: `${x}%`, top: `${y}%`, width: `${w}%`, height: `${h}%` });
+        thumb.append(mark);
+    }
+
+    renderCounts() {
+        for (const row of $('rules-list').children) {
+            const rule = this.rules.find((item) => item.id === row.dataset.id);
+            const count = this.stats?.get(row.dataset.id);
+            let text = '';
+            if (rule?.enabled && !this.isPaused && count !== undefined) {
+                if (count === 0) text = 'Not on this page';
+                else if (count > 1) text = `${count} matches`;
             }
+            row.querySelector('.rule-count').textContent = text;
         }
     }
 
-    async deleteRule(ruleId) {
-        if (confirm('Bạn có chắc muốn xóa rule này?')) {
-            this.domainRules = this.domainRules.filter(r => r.id !== ruleId);
-            await this.saveDomainData();
-            this.renderRulesList();
-            this.updateRuleCount();
-            this.showStatus('Đã xóa rule', 'success');
-        }
+    nameOf(rule) {
+        return rule.note || 'Unnamed';
     }
 
-    async updateDomainSettings() {
-        await this.saveDomainData();
-        this.showStatus('Đã cập nhật cài đặt domain', 'success');
+    /* Actions on one item */
+
+    async toggleRule(rule, row, toggle) {
+        rule.enabled = !rule.enabled;
+        row.classList.toggle('off', !rule.enabled);
+        toggle.setAttribute('aria-checked', String(rule.enabled));
+        toggle.title = rule.enabled ? 'Hidden. Click to show.' : 'Showing. Click to hide.';
+        await this.save();
     }
+
+    editName(rule, button) {
+        const input = document.createElement('input');
+        input.className = 'rule-name';
+        input.value = rule.note || '';
+        input.maxLength = 80;
+        input.setAttribute('aria-label', 'New name');
+        button.replaceWith(input);
+        input.focus();
+        input.select();
+
+        let finished = false;
+        const finish = async (keep) => {
+            if (finished) return;
+            finished = true;
+            const value = input.value.trim();
+            const changed = keep && value !== (rule.note || '');
+            if (changed) rule.note = value;
+            button.textContent = this.nameOf(rule);
+            input.replaceWith(button);
+            if (changed) await this.save();
+        };
+
+        input.addEventListener('blur', () => finish(true));
+        input.addEventListener('keydown', (event) => {
+            if (event.key !== 'Enter' && event.key !== 'Escape') return;
+            event.preventDefault(); // don't let Escape close the whole popup
+            finish(event.key === 'Enter');
+            button.focus();
+        });
+    }
+
+    async deleteRule(rule) {
+        const index = this.rules.indexOf(rule);
+        this.rules.splice(index, 1);
+        this.render();
+        if (!await this.save()) return;
+
+        this.notify(`Removed ${this.nameOf(rule)}`, [
+            ['Undo', async () => {
+                this.rules.splice(index, 0, rule);
+                this.render();
+                await this.save();
+            }]
+        ], 8000);
+    }
+
+    askClearAll() {
+        this.notify(`Remove ${plural(this.rules.length, 'item')} for ${this.domain}?`, [
+            ['Keep', () => {}],
+            ['Remove all', async () => {
+                this.rules = [];
+                this.render();
+                if (await this.save()) this.notify('All items removed');
+            }]
+        ], 0);
+    }
+
+    /* Site settings */
+
+    async toggleSubdomains() {
+        this.applyToSubdomains = !this.applyToSubdomains;
+        $('subdomain-switch').setAttribute('aria-checked', String(this.applyToSubdomains));
+        await this.save();
+    }
+
+    async setPause(minutes) {
+        // The page listens for changes to "snooze", so no message is needed
+        const { snooze = {} } = await chrome.storage.local.get('snooze');
+        this.pausedUntil = minutes ? Date.now() + minutes * 60 * 1000 : 0;
+        if (minutes) snooze[this.domain] = this.pausedUntil;
+        else delete snooze[this.domain];
+        await chrome.storage.local.set({ snooze });
+
+        this.renderPause();
+        (minutes ? $('resume-btn') : $('pause-options').firstElementChild).focus();
+        setTimeout(() => this.refreshPageState(), 100);
+    }
+
+    /* Export, import */
 
     async exportConfiguration() {
-        try {
-            const result = await chrome.storage.sync.get(['domains']);
-            const data = {
-                domains: result.domains || {},
-                exportedAt: new Date().toISOString(),
-                version: chrome.runtime.getManifest().version
-            };
-
-            const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-            const url = URL.createObjectURL(blob);
-
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = `hidebox-config-${new Date().toISOString().split('T')[0]}.json`;
-            a.click();
-
-            URL.revokeObjectURL(url);
-            this.showStatus('Đã xuất cấu hình', 'success');
-        } catch (error) {
-            console.error('Error exporting configuration:', error);
-            this.showStatus('Lỗi khi xuất cấu hình', 'error');
-        }
+        // Same file format as older versions, so files from any version can be imported
+        const domains = await HideBoxStore.read();
+        const data = {
+            domains,
+            exportedAt: new Date().toISOString(),
+            version: chrome.runtime.getManifest().version
+        };
+        const url = URL.createObjectURL(
+            new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
+        );
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `hidebox-config-${data.exportedAt.split('T')[0]}.json`;
+        link.click();
+        URL.revokeObjectURL(url);
+        this.notify(`Exported ${this.summarize(domains)}`);
     }
 
-    async importConfiguration(event) {
+    async readImportFile(event) {
         const file = event.target.files[0];
+        event.target.value = '';
         if (!file) return;
 
+        let domains;
         try {
-            const text = await file.text();
-            const data = JSON.parse(text);
-
-            if (data.domains && typeof data.domains === 'object') {
-                await chrome.storage.sync.set({ domains: data.domains });
-                await this.loadDomainData();
-                this.showStatus('Đã nhập cấu hình thành công', 'success');
-            } else {
-                throw new Error('Invalid configuration format');
-            }
-        } catch (error) {
-            console.error('Error importing configuration:', error);
-            this.showStatus('Lỗi khi nhập cấu hình', 'error');
+            domains = JSON.parse(await file.text()).domains;
+        } catch {
+            domains = null;
         }
-
-        // Reset file input
-        event.target.value = '';
-    }
-
-    async clearDomainRules() {
-        if (confirm(`Bạn có chắc muốn xóa tất cả rules cho domain ${this.currentDomain}?`)) {
-            this.domainRules = [];
-            await this.saveDomainData();
-            this.renderRulesList();
-            this.updateRuleCount();
-            this.showStatus('Đã xóa tất cả rules', 'success');
-        }
-    }
-
-    handleMessage(message, sender, sendResponse) {
-        switch (message.action) {
-            case 'elementSelected':
-                this.addNewRule(message.rule);
-                break;
-            case 'elementUnselected':
-                this.removeRuleFromUI(message.selector);
-                break;
-            case 'selectionModeChanged':
-                this.isSelectionMode = message.enabled;
-                this.updateSelectionButton();
-                break;
-        }
-    }
-
-    async addNewRule(rule) {
-        // Check if rule already exists
-        const exists = this.domainRules.some(r => r.selector === rule.selector);
-        if (exists) {
-            this.showStatus('Phần tử này đã được chọn', 'error');
+        const isValid = domains && typeof domains === 'object' && !Array.isArray(domains) &&
+            Object.values(domains).every((data) => Array.isArray(data?.rules) &&
+                data.rules.every((rule) => typeof rule?.selector === 'string'));
+        if (!isValid) {
+            this.notify('That file wasn\'t exported from HideBox.');
             return;
         }
 
-        // Add new rule to UI
-        this.domainRules.push(rule);
-        this.renderRulesList();
-        this.updateRuleCount();
-        this.showStatus('Đã thêm phần tử mới', 'success');
+        this.notify(`This file has ${this.summarize(domains)}. Replace all current data?`, [
+            ['Cancel', () => {}],
+            ['Replace', () => this.importDomains(domains)]
+        ], 0);
     }
 
-    removeRuleFromUI(selector) {
-        // Remove rule from UI
-        const originalLength = this.domainRules.length;
-        this.domainRules = this.domainRules.filter(rule => rule.selector !== selector);
-
-        if (this.domainRules.length < originalLength) {
-            this.renderRulesList();
-            this.updateRuleCount();
-            this.showStatus('Đã xóa rule', 'success');
+    async importDomains(domains) {
+        try {
+            await HideBoxStore.replaceAll(domains);
+        } catch (error) {
+            console.error('HideBox: Error importing:', error);
+            this.notify('Couldn\'t import: the file is over Chrome\'s storage limit. Your current data is unchanged.');
+            return;
         }
+        if (this.domain) {
+            await this.loadData();
+            this.render();
+            await this.syncPage();
+        }
+        this.notify(`Imported ${this.summarize(domains)}`);
     }
 
-    generateRuleId() {
-        return Date.now().toString(36) + Math.random().toString(36).substr(2);
+    summarize(domains) {
+        const sites = Object.values(domains);
+        const rules = sites.reduce((sum, data) => sum + (data.rules?.length || 0), 0);
+        return `${plural(rules, 'item')} from ${plural(sites.length, 'site')}`;
     }
 
-    showStatus(message, type = 'info') {
-        this.statusMessage.textContent = message;
-        this.statusMessage.className = `status-message ${type}`;
-
-        // Clear status after 3 seconds
-        setTimeout(() => {
-            this.statusMessage.textContent = '';
-            this.statusMessage.className = 'status-message';
-        }, 3000);
+    /**
+     * Shows a line at the bottom of the popup.
+     * @param {string} text
+     * @param {Array<[string, Function]>} actions - button labels and what they do
+     * @param {number} duration - ms, 0 keeps it until the user chooses
+     */
+    notify(text, actions = [], duration = 4000) {
+        clearTimeout(this.noticeTimer);
+        $('notice-text').textContent = text;
+        $('notice-actions').replaceChildren(...actions.map(([label, run]) => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = label;
+            button.addEventListener('click', () => {
+                $('notice').hidden = true;
+                run();
+            });
+            return button;
+        }));
+        $('notice').hidden = false;
+        if (actions.length && !duration) $('notice-actions').firstChild.focus();
+        if (duration) this.noticeTimer = setTimeout(() => { $('notice').hidden = true; }, duration);
     }
 }
 
-// Initialize popup when DOM is ready
-document.addEventListener('DOMContentLoaded', () => {
-    new HideBoxPopup();
-});
+new HideBoxPopup();

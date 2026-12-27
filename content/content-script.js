@@ -1,963 +1,457 @@
+// Runs the page side: applies saved rules, the picker and pausing
+const MAX_FILMS = 60;
+
 class HideBoxContentScript {
     constructor() {
-        this.isSelectionMode = false;
         this.currentDomain = window.location.hostname;
-        this.overlay = null;
-        this.tooltip = null;
-        this.indicator = null;
-        this.instructions = null;
-        this.selectedElements = new Set();
-        this.tempRules = [];
-        
         this.selectorGenerator = new SelectorGenerator();
         this.elementHider = new ElementHider();
-        
-        this.handleMouseMove = this.handleMouseMove.bind(this);
-        this.handleMouseClick = this.handleMouseClick.bind(this);
-        this.handleKeyDown = this.handleKeyDown.bind(this);
+        this.ui = new HideBoxUI();
+
+        this.isSelectionMode = false;
+        this.isSnoozed = false;
+        this.snoozeTimer = null;
+        this.writes = Promise.resolve();
+
+        this.resetPicker();
+
         this.handleMessage = this.handleMessage.bind(this);
-        
+        this.handleKeyDown = this.handleKeyDown.bind(this);
+        this.handleViewportChange = this.handleViewportChange.bind(this);
+
         this.initialize();
+    }
+
+    resetPicker() {
+        this.anchor = null;  // deepest element under the pointer
+        this.target = null;  // element under the film: the anchor or one of its ancestors
+        this.match = null;   // {selector, elements} for the target
+        this.pending = null; // element waiting for "just this one or all"
+        this.pointer = null;
+        this.history = [];
+        clearTimeout(this.matchTimer);
+        cancelAnimationFrame(this.frame);
+        this.frame = 0;
     }
 
     async initialize() {
         chrome.runtime.onMessage.addListener(this.handleMessage);
-        
-        this.setupGlobalKeyListener();
-        
-        await this.loadAndApplyRules();
-        
-        await this.checkSnoozeStatus();
-        
-        console.log('HideBox: Content script initialized for', this.currentDomain);
+        chrome.storage.onChanged.addListener((changes, area) => {
+            if (area === 'local' && changes.snooze) this.applySnooze();
+            if (area === 'sync' && HideBoxStore.affects(changes, this.currentDomain)) this.loadAndApplyRules();
+        });
+
+        await this.applySnooze();
+        if (!this.isSnoozed) await this.loadAndApplyRules();
     }
 
-    setupGlobalKeyListener() {
-        document.addEventListener('keydown', (event) => {
-            if (event.key === 'Escape' && this.isSelectionMode) {
-                event.preventDefault();
-                event.stopPropagation();
-                event.stopImmediatePropagation();
-                this.toggleSelectionMode(false);
-                this.showNotification('Đã thoát chế độ chọn (global ESC)');
-                console.log('HideBox: Global ESC triggered');
-            }
-        }, { capture: true, passive: false });
-    }
+    /* Saved rules */
 
     async loadAndApplyRules() {
         try {
-            const result = await chrome.storage.sync.get(['domains']);
-            const domains = result.domains || {};
-            
-            let domainData = domains[this.currentDomain];
-            
-            if (!domainData) {
-                for (const [domain, data] of Object.entries(domains)) {
-                    if (data.applyToSubdomains && this.isSubdomain(this.currentDomain, domain)) {
-                        domainData = data;
-                        break;
-                    }
-                }
-            }
-            
-            if (domainData && domainData.rules) {
-                const enabledRules = domainData.rules.filter(rule => rule.enabled);
-                this.elementHider.applyRules(enabledRules);
-                console.log(`HideBox: Applied ${enabledRules.length} rules for ${this.currentDomain}`);
-            }
+            const site = await HideBoxStore.resolve(this.currentDomain);
+            if (this.isSnoozed) return;
+            this.elementHider.applyRules((site?.data.rules || []).filter((rule) => rule.enabled));
         } catch (error) {
             console.error('HideBox: Error loading rules:', error);
         }
     }
 
-    async checkSnoozeStatus() {
+    /**
+     * Follows the paused state in storage. When the time is up, hiding starts again.
+     */
+    async applySnooze() {
         try {
-            const result = await chrome.storage.local.get(['snooze']);
-            const snooze = result.snooze || {};
-            const snoozeUntil = snooze[this.currentDomain];
-            
-            if (snoozeUntil && Date.now() < snoozeUntil) {
+            const { snooze = {} } = await chrome.storage.local.get('snooze');
+            const remaining = (snooze[this.currentDomain] || 0) - Date.now();
+            clearTimeout(this.snoozeTimer);
+
+            if (remaining > 0) {
+                this.isSnoozed = true;
                 this.elementHider.setActive(false);
-                console.log('HideBox: Domain is snoozed until', new Date(snoozeUntil));
-            } else if (snoozeUntil) {
-                delete snooze[this.currentDomain];
-                await chrome.storage.local.set({ snooze });
+                this.snoozeTimer = setTimeout(() => this.applySnooze(), remaining + 50);
+            } else if (this.isSnoozed) {
+                this.isSnoozed = false;
+                this.elementHider.setActive(true);
+                await this.loadAndApplyRules();
             }
         } catch (error) {
-            console.error('HideBox: Error checking snooze status:', error);
+            console.error('HideBox: Error reading snooze state:', error);
         }
     }
 
-    isSubdomain(hostname, parentDomain) {
-        return hostname.endsWith('.' + parentDomain) || hostname === parentDomain;
+    async endSnooze() {
+        const { snooze = {} } = await chrome.storage.local.get('snooze');
+        delete snooze[this.currentDomain];
+        await chrome.storage.local.set({ snooze });
+        await this.applySnooze();
     }
+
+    /* Messages from the popup and background */
 
     handleMessage(message, sender, sendResponse) {
         switch (message.action) {
             case 'ping':
                 sendResponse({ pong: true });
                 break;
-                
+
             case 'toggleSelectionMode':
                 this.toggleSelectionMode(message.enabled);
                 sendResponse({ success: true });
                 break;
-                
+
             case 'getSelectionMode':
                 sendResponse({ enabled: this.isSelectionMode });
                 break;
-                
-            case 'updateRules':
-                this.elementHider.applyRules(message.rules);
-                sendResponse({ success: true });
+
+            case 'reloadRules':
+                this.loadAndApplyRules().then(() => sendResponse({ success: true }));
                 break;
-                
+
             case 'snoozeDomain':
-                this.handleSnooze(message.minutes);
+                this.toggleSelectionMode(false);
+                this.ui.toast(`HideBox is paused on this site for ${message.minutes} minutes`, {
+                    label: 'Resume',
+                    run: () => this.endSnooze()
+                });
                 sendResponse({ success: true });
                 break;
-                
+
+            case 'resumeDomain':
+                this.ui.toast('HideBox is back on for this site');
+                sendResponse({ success: true });
+                break;
+
             case 'getStats':
                 sendResponse(this.elementHider.getStats());
                 break;
-                
+
             default:
                 sendResponse({ error: 'Unknown action' });
         }
-        
+
         return true;
     }
 
-    toggleSelectionMode(enabled) {
-        if (typeof enabled !== 'undefined') {
-            this.isSelectionMode = enabled;
-        } else {
-            this.isSelectionMode = !this.isSelectionMode;
-        }
-        
-        if (this.isSelectionMode) {
-            this.startSelectionMode();
-        } else {
-            this.stopSelectionMode();
-        }
-        
-        chrome.runtime.sendMessage({
-            action: 'selectionModeChanged',
-            enabled: this.isSelectionMode
-        });
+    /* Picker */
+
+    toggleSelectionMode(enabled = !this.isSelectionMode) {
+        if (enabled === this.isSelectionMode) return;
+        this.isSelectionMode = enabled;
+
+        if (enabled) this.startSelectionMode();
+        else this.stopSelectionMode();
+
+        chrome.runtime.sendMessage({ action: 'selectionModeChanged', enabled }).catch(() => {});
     }
 
     startSelectionMode() {
-        document.addEventListener('mousemove', this.handleMouseMove, true);
-        document.addEventListener('click', this.handleMouseClick, true);
-        
-        document.addEventListener('keydown', this.handleKeyDown, true);
+        this.resetPicker();
+        // Hiding something new means the pause is over
+        if (this.isSnoozed) this.endSnooze();
+
+        // Key presses never get here while focus is inside an iframe
+        if (document.activeElement?.tagName === 'IFRAME') document.activeElement.blur();
+        window.focus();
+
         window.addEventListener('keydown', this.handleKeyDown, true);
-        document.body.addEventListener('keydown', this.handleKeyDown, true);
-        
-        // Block iframe interactions globally during selection mode
-        this.blockAllIframes();
-        
-        this.createOverlay();
-        this.createTooltip();
-        this.createIndicator();
-        this.createInstructions();
-        
-        document.body.classList.add('hidebox-selection-mode');
-        
-        document.body.focus();
-        document.body.setAttribute('tabindex', '-1');
-        
-        console.log('HideBox: Selection mode started');
+        window.addEventListener('scroll', this.handleViewportChange, true);
+        window.addEventListener('resize', this.handleViewportChange, true);
+
+        this.ui.openPicker({
+            move: (x, y) => this.handlePointer(x, y),
+            leave: () => { if (!this.pending) this.setTarget(null); },
+            click: (event) => this.handleClick(event),
+            widen: () => this.widen(),
+            narrow: () => this.narrow(),
+            undo: () => this.undoLast(),
+            done: () => this.toggleSelectionMode(false)
+        });
     }
 
     stopSelectionMode() {
-        document.removeEventListener('mousemove', this.handleMouseMove, true);
-        document.removeEventListener('click', this.handleMouseClick, true);
-        document.removeEventListener('keydown', this.handleKeyDown, true);
         window.removeEventListener('keydown', this.handleKeyDown, true);
-        document.body.removeEventListener('keydown', this.handleKeyDown, true);
-        
-        // Restore iframe interactions
-        this.unblockAllIframes();
-        
-        this.removeOverlay();
-        this.removeTooltip();
-        this.removeIndicator();
-        this.removeInstructions();
-        
-        document.body.classList.remove('hidebox-selection-mode');
-        
-        document.body.removeAttribute('tabindex');
-        document.body.blur();
-        
-        this.clearTempSelections();
-        
-        console.log('HideBox: Selection mode stopped');
-    }
+        window.removeEventListener('scroll', this.handleViewportChange, true);
+        window.removeEventListener('resize', this.handleViewportChange, true);
 
-    handleMouseMove(event) {
-        if (!this.isSelectionMode) return;
-        
-        const element = event.target;
-        if (!element || this.isHideBoxElement(element)) return;
-        
-        this.highlightElement(element);
-        this.updateTooltip(element, event);
-    }
-
-    handleMouseClick(event) {
-        if (!this.isSelectionMode) return;
-        
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation();
-        
-        const element = event.target;
-        if (!element || this.isHideBoxElement(element)) return;
-        
-        // Special handling for iframes to prevent redirect
-        if (element.tagName === 'IFRAME') {
-            this.handleIframeClick(element, event);
-            return;
-        }
-        
-        // Check if clicking inside an iframe (need to select the iframe itself)
-        const iframe = element.closest('iframe');
-        if (iframe) {
-            this.handleIframeClick(iframe, event);
-            return;
-        }
-        
-        if (event.shiftKey) {
-            this.selectParentElement(element);
-        } else if (event.ctrlKey || event.metaKey) {
-            this.unselectElement(element);
-        } else {
-            this.selectElement(element);
-        }
+        const hidden = this.history.length;
+        this.resetPicker();
+        this.ui.closePicker();
+        if (hidden) this.ui.toast(`Saved ${hidden} hidden ${hidden === 1 ? 'item' : 'items'} for ${this.currentDomain}`);
     }
 
     handleKeyDown(event) {
+        const inBar = document.activeElement === this.ui.host;
+        const key = event.key.toLowerCase();
+        let run = null;
+
+        if (key === 'escape') {
+            run = () => this.pending ? this.cancelAsk() : this.toggleSelectionMode(false);
+        } else if ((event.ctrlKey || event.metaKey) && !event.shiftKey && (key === 'z' || key === 'u')) {
+            run = () => this.undoLast();
+        } else if (this.pending) {
+            return; // leave Tab and Enter to the buttons in the question
+        } else if (key === 'arrowup') {
+            run = () => this.widen();
+        } else if (key === 'arrowdown') {
+            run = () => this.narrow();
+        } else if (key === 'enter' && !inBar) {
+            run = () => this.requestHide();
+        }
+
+        if (!run) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (!event.repeat || key.startsWith('arrow')) run();
+    }
+
+    handlePointer(x, y) {
+        this.pointer = { x, y };
+        this.scheduleUpdate();
+    }
+
+    handleViewportChange() {
+        this.scheduleUpdate();
+    }
+
+    scheduleUpdate() {
+        if (this.frame) return;
+        this.frame = requestAnimationFrame(() => {
+            this.frame = 0;
+            if (!this.pending && this.pointer) this.pickUnderPointer();
+            this.renderFilm();
+        });
+    }
+
+    elementAt({ x, y }) {
+        return document.elementsFromPoint(x, y).find((element) =>
+            element !== this.ui.host && element !== document.documentElement && element !== document.body);
+    }
+
+    pickUnderPointer() {
+        const element = this.elementAt(this.pointer) || null;
+        // Once widened, keep the target for as long as the pointer stays inside it
+        const isWidened = this.target && this.target !== this.anchor;
+        if (isWidened && element && this.target.contains(element)) return;
+        this.anchor = element;
+        this.setTarget(element);
+    }
+
+    setTarget(element) {
+        if (element === this.target) return;
+        this.target = element;
+        this.match = null;
+        clearTimeout(this.matchTimer);
+        this.renderFilm();
+
+        if (!element) {
+            this.ui.setHint('Point at something, then click to hide it');
+            return;
+        }
+        this.ui.setHint('Click to hide');
+        // Finding a selector is costly, so wait until the pointer settles
+        this.matchTimer = setTimeout(() => {
+            this.match = this.findMatch(element);
+            this.renderFilm();
+            const count = this.match.elements.length;
+            if (count > 1) this.ui.setHint(`${count} similar elements`);
+        }, 60);
+    }
+
+    findMatch(element) {
+        const result = this.selectorGenerator.generateSelector(element);
+        const all = result.selector ? [...document.querySelectorAll(result.selector)] : [];
+        const visible = all.filter((item) => item !== element && item.getClientRects().length > 0);
+        return { selector: result.selector, elements: [element, ...visible] };
+    }
+
+    renderFilm() {
         if (!this.isSelectionMode) return;
-        
-        switch (event.key) {
-            case 'Escape':
-                event.preventDefault();
-                event.stopPropagation();
-                event.stopImmediatePropagation();
-                this.toggleSelectionMode(false);
-                this.showNotification('Đã thoát chế độ chọn');
-                break;
-                
-            case 'u':
-            case 'U':
-                if (event.ctrlKey || event.metaKey) {
-                    event.preventDefault();
-                    this.undoLastSelection();
-                }
-                break;
-                
-            case 'Enter':
-                event.preventDefault();
-                this.saveSelectedElements();
-                break;
+        if (!this.target?.isConnected) {
+            this.ui.showFilm([]);
+            return;
         }
+        const rects = (this.match?.elements || [this.target])
+            .slice(0, MAX_FILMS)
+            .map((element) => element.getBoundingClientRect());
+        const [{ width, height }] = rects;
+        this.ui.showFilm(rects,
+            `${this.selectorGenerator.kindOf(this.target)}  ${Math.round(width)} × ${Math.round(height)}`);
     }
 
-    async selectElement(element) {
-        if (this.selectedElements.has(element)) {
+    /* Wider, narrower */
+
+    isSameBox(a, b) {
+        const first = a.getBoundingClientRect();
+        const second = b.getBoundingClientRect();
+        return ['left', 'top', 'width', 'height'].every((side) => Math.abs(first[side] - second[side]) < 1);
+    }
+
+    /** Skips wrappers of the same size, so every press visibly changes the film. */
+    widen() {
+        if (this.pending || !this.target) return;
+        let next = this.target.parentElement;
+        while (next && next !== document.body && this.isSameBox(next, this.target)) next = next.parentElement;
+        if (next && next !== document.body && next !== document.documentElement) this.setTarget(next);
+    }
+
+    narrow() {
+        if (this.pending || !this.target || this.target === this.anchor) return;
+        const path = [];
+        for (let item = this.anchor; item && item !== this.target; item = item.parentElement) path.unshift(item);
+        this.setTarget(path.find((item) => !this.isSameBox(item, this.target)) || this.anchor);
+    }
+
+    /* Hide, undo */
+
+    handleClick(event) {
+        this.pointer = { x: event.clientX, y: event.clientY };
+        if (this.pending) {
+            this.cancelAsk();
             return;
         }
-        
-        const selectorData = this.selectorGenerator.generateSelector(element);
-        if (!selectorData.selector) {
-            console.warn('HideBox: Could not generate selector for element');
-            this.showNotification('Không thể tạo selector cho phần tử này', 'warning');
+        this.pickUnderPointer();
+        if (event.shiftKey) this.widen();
+        this.requestHide();
+    }
+
+    requestHide() {
+        const element = this.target;
+        if (!element) return;
+        const match = this.match || this.findMatch(element);
+        if (!match.selector) {
+            this.ui.setHint('This element can\'t be hidden. Try going wider.');
             return;
         }
-        
-        // Check how many elements will be affected
-        const affectedElements = document.querySelectorAll(selectorData.selector);
-        const affectedCount = affectedElements.length;
-        
-        // Warn if selector is too broad
-        if (affectedCount > 1) {
-            const confirmed = await this.confirmBroadSelector(affectedCount, selectorData.selector);
-            if (!confirmed) {
-                this.showNotification('Đã hủy - selector quá rộng', 'warning');
-                return;
-            }
+        if (match.elements.length === 1) {
+            this.hide(element, match);
+            return;
         }
-        
+
+        this.pending = element;
+        this.match = match;
+        this.renderFilm();
+        this.ui.ask(match.elements.length, {
+            one: () => {
+                const selector = this.selectorGenerator.generateUniquePath(element);
+                this.closeAsk();
+                if (selector) this.hide(element, { selector, elements: [element] });
+                else this.ui.setHint('This element can\'t be told apart from the others');
+            },
+            all: () => {
+                this.closeAsk();
+                this.hide(element, match);
+            },
+            cancel: () => this.cancelAsk()
+        });
+    }
+
+    closeAsk() {
+        this.pending = null;
+        this.ui.showPickerBar();
+        this.ui.setUndoCount(this.history.length);
+    }
+
+    cancelAsk() {
+        this.closeAsk();
+        this.setTarget(null);
+        this.scheduleUpdate();
+    }
+
+    async hide(element, match) {
+        const rects = match.elements.slice(0, MAX_FILMS).map((item) => item.getBoundingClientRect());
+        const name = this.selectorGenerator.describe(element);
         const rule = {
-            id: this.generateRuleId(),
-            selector: selectorData.selector,
-            confidence: selectorData.confidence,
-            fallbacks: selectorData.fallbacks,
-            note: this.generateElementNote(element),
+            id: Date.now().toString(36) + Math.random().toString(36).slice(2),
+            selector: match.selector,
+            note: name,
+            box: this.boxOf(rects[0]),
             enabled: true,
-            createdAt: Date.now(),
-            affectedCount: affectedCount
+            createdAt: Date.now()
         };
-        
-        await this.saveRuleToStorage(rule);
-        
-        this.selectedElements.add(element);
-        this.tempRules.push({...rule, element: element});
-        
-        this.elementHider.addRule(rule);
 
-        chrome.runtime.sendMessage({
-            action: 'elementSelected',
-            rule: rule
-        });
-        
-        const countMsg = affectedCount > 1 ? ` (${affectedCount} phần tử)` : '';
-        console.log('HideBox: Selected and saved element:', rule.selector);
-        this.showNotification(`Đã ẩn và lưu${countMsg}: ${rule.note}`, 'success');
-    }
-
-    /**
-     * Confirm if user wants to use a broad selector
-     */
-    async confirmBroadSelector(count, selector) {
-        return new Promise((resolve) => {
-            const modal = document.createElement('div');
-            modal.className = 'hidebox-confirm-modal';
-            modal.innerHTML = `
-                <div class="hidebox-confirm-content">
-                    <div class="hidebox-confirm-icon">
-                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#dc3545" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 48px; height: 48px;">
-                            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
-                            <line x1="12" y1="9" x2="12" y2="13"/>
-                            <line x1="12" y1="17" x2="12.01" y2="17"/>
-                        </svg>
-                    </div>
-                    <div class="hidebox-confirm-title">Selector sẽ ảnh hưởng ${count} phần tử</div>
-                    <div class="hidebox-confirm-message">
-                        Selector: <code>${this.escapeHtml(selector)}</code>
-                        <br><br>
-                        Có thể ẩn nhiều phần tử không mong muốn. Bạn có chắc muốn tiếp tục?
-                    </div>
-                    <div class="hidebox-confirm-buttons">
-                        <button class="hidebox-confirm-btn hidebox-confirm-cancel">
-                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 16px; height: 16px; vertical-align: middle; margin-right: 4px;">
-                                <line x1="18" y1="6" x2="6" y2="18"/>
-                                <line x1="6" y1="6" x2="18" y2="18"/>
-                            </svg>
-                            Hủy
-                        </button>
-                        <button class="hidebox-confirm-btn hidebox-confirm-ok">
-                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 16px; height: 16px; vertical-align: middle; margin-right: 4px;">
-                                <polyline points="20 6 9 17 4 12"/>
-                            </svg>
-                            Tiếp tục
-                        </button>
-                    </div>
-                </div>
-            `;
-            
-            // Add styles
-            const style = document.createElement('style');
-            style.textContent = `
-                .hidebox-confirm-modal {
-                    position: fixed !important;
-                    top: 0 !important;
-                    left: 0 !important;
-                    width: 100% !important;
-                    height: 100% !important;
-                    background: rgba(0, 0, 0, 0.7) !important;
-                    display: flex !important;
-                    align-items: center !important;
-                    justify-content: center !important;
-                    z-index: 2147483647 !important;
-                    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important;
-                }
-                .hidebox-confirm-content {
-                    background: white !important;
-                    border-radius: 12px !important;
-                    padding: 24px !important;
-                    max-width: 500px !important;
-                    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3) !important;
-                    text-align: center !important;
-                }
-                .hidebox-confirm-icon {
-                    font-size: 48px !important;
-                    margin-bottom: 16px !important;
-                }
-                .hidebox-confirm-title {
-                    font-size: 20px !important;
-                    font-weight: 600 !important;
-                    color: #dc3545 !important;
-                    margin-bottom: 12px !important;
-                }
-                .hidebox-confirm-message {
-                    font-size: 14px !important;
-                    color: #333 !important;
-                    line-height: 1.6 !important;
-                    margin-bottom: 20px !important;
-                }
-                .hidebox-confirm-message code {
-                    background: #f5f5f5 !important;
-                    padding: 2px 6px !important;
-                    border-radius: 3px !important;
-                    font-family: monospace !important;
-                    font-size: 12px !important;
-                    color: #dc3545 !important;
-                    word-break: break-all !important;
-                }
-                .hidebox-confirm-buttons {
-                    display: flex !important;
-                    gap: 12px !important;
-                    justify-content: center !important;
-                }
-                .hidebox-confirm-btn {
-                    padding: 10px 24px !important;
-                    border: none !important;
-                    border-radius: 6px !important;
-                    font-size: 14px !important;
-                    font-weight: 500 !important;
-                    cursor: pointer !important;
-                    transition: all 0.2s !important;
-                }
-                .hidebox-confirm-cancel {
-                    background: #6c757d !important;
-                    color: white !important;
-                }
-                .hidebox-confirm-cancel:hover {
-                    background: #5a6268 !important;
-                }
-                .hidebox-confirm-ok {
-                    background: #dc3545 !important;
-                    color: white !important;
-                }
-                .hidebox-confirm-ok:hover {
-                    background: #c82333 !important;
-                }
-            `;
-            
-            document.head.appendChild(style);
-            document.body.appendChild(modal);
-            
-            const cleanup = () => {
-                modal.remove();
-                style.remove();
-            };
-            
-            modal.querySelector('.hidebox-confirm-cancel').addEventListener('click', () => {
-                cleanup();
-                resolve(false);
-            });
-            
-            modal.querySelector('.hidebox-confirm-ok').addEventListener('click', () => {
-                cleanup();
-                resolve(true);
-            });
-            
-            // ESC to cancel
-            const escHandler = (e) => {
-                if (e.key === 'Escape') {
-                    cleanup();
-                    document.removeEventListener('keydown', escHandler);
-                    resolve(false);
-                }
-            };
-            document.addEventListener('keydown', escHandler);
-        });
-    }
-
-    /**
-     * Escape HTML for safe display
-     */
-    escapeHtml(text) {
-        const div = document.createElement('div');
-        div.textContent = text;
-        return div.innerHTML;
-    }
-
-    handleIframeClick(iframe, event) {
-        // Create a temporary overlay over the iframe to block interaction
-        this.createIframeBlocker(iframe);
-        
-        // Treat iframe as a regular element to select
-        if (event.shiftKey) {
-            this.selectParentElement(iframe);
-        } else if (event.ctrlKey || event.metaKey) {
-            this.unselectElement(iframe);
-        } else {
-            this.selectElement(iframe);
-        }
-        
-        // Show notification about iframe selection
-        this.showNotification('Đã chọn iframe - không có redirect');
-    }
-
-    createIframeBlocker(iframe) {
-        // Create a temporary transparent overlay to block iframe clicks
-        const blocker = document.createElement('div');
-        blocker.className = 'hidebox-iframe-blocker';
-        blocker.style.cssText = `
-            position: absolute !important;
-            top: 0 !important;
-            left: 0 !important;
-            width: 100% !important;
-            height: 100% !important;
-            background: rgba(255, 0, 0, 0.1) !important;
-            z-index: 999999 !important;
-            pointer-events: none !important;
-            border: 2px solid #dc3545 !important;
-            box-sizing: border-box !important;
-        `;
-        
-        // Position relative to iframe
-        const rect = iframe.getBoundingClientRect();
-        const scrollX = window.pageXOffset || document.documentElement.scrollLeft;
-        const scrollY = window.pageYOffset || document.documentElement.scrollTop;
-        
-        blocker.style.left = (rect.left + scrollX) + 'px';
-        blocker.style.top = (rect.top + scrollY) + 'px';
-        blocker.style.width = rect.width + 'px';
-        blocker.style.height = rect.height + 'px';
-        blocker.style.position = 'absolute';
-        
-        document.body.appendChild(blocker);
-        
-        // Remove blocker after short time
-        setTimeout(() => {
-            if (blocker.parentNode) {
-                blocker.remove();
-            }
-        }, 2000);
-    }
-
-    selectParentElement(element) {
-        const parent = element.parentElement;
-        if (parent && parent !== document.body) {
-            this.selectElement(parent);
-        }
-    }
-
-    async unselectElement(element) {
-        if (!this.selectedElements.has(element)) {
+        const saved = await this.saveRule(rule);
+        if (saved.error) {
+            this.ui.setHint(saved.error);
             return;
         }
-        
-        const tempRule = this.tempRules.find(rule => rule.element === element);
-        if (tempRule) {
-            await this.removeRuleFromStorage(tempRule.selector);
-            
-            this.elementHider.removeRule(tempRule.selector);
-        }
-        
-        this.selectedElements.delete(element);
-        
-        this.tempRules = this.tempRules.filter(rule => rule.element !== element);
-        
-        chrome.runtime.sendMessage({
-            action: 'elementUnselected',
-            selector: tempRule?.selector
+        if (!this.isSelectionMode) return;
+
+        this.elementHider.addRule(saved.rule);
+        this.history.push(saved);
+        this.ui.flash(rects);
+        this.ui.setUndoCount(this.history.length);
+        this.anchor = null;
+        this.setTarget(null);
+        this.ui.setHint(`Hidden: ${name}`);
+    }
+
+    /** Position as percentages of the viewport, for the thumbnail in the popup. */
+    boxOf(rect) {
+        const percent = (value, total) => Math.round(Math.min(Math.max(value / total, 0), 1) * 100);
+        const left = percent(rect.left, innerWidth);
+        const top = percent(rect.top, innerHeight);
+        return [left, top, percent(rect.right, innerWidth) - left, percent(rect.bottom, innerHeight) - top];
+    }
+
+    async undoLast() {
+        const last = this.history.pop();
+        if (!last) return;
+        if (this.pending) this.closeAsk();
+        this.ui.setUndoCount(this.history.length);
+        this.elementHider.removeRule(last.rule.selector);
+        this.ui.setHint(`Restored: ${last.rule.note}`);
+
+        await this.updateDomain((data) => {
+            const index = data.rules.findIndex((rule) => rule.id === last.rule.id);
+            if (index === -1) return;
+            if (last.wasDisabled) data.rules[index].enabled = false;
+            else data.rules.splice(index, 1);
         });
-        
-        console.log('HideBox: Unselected and removed element');
-        this.showNotification('Đã bỏ chọn và xóa rule');
     }
 
-    async undoLastSelection() {
-        if (this.tempRules.length === 0) return;
-        
-        const lastRule = this.tempRules.pop();
-        const element = lastRule.element;
-        
-        await this.removeRuleFromStorage(lastRule.selector);
-        
-        this.elementHider.removeRule(lastRule.selector);
-        
-        if (element) {
-            this.selectedElements.delete(element);
-        }
-        
-        chrome.runtime.sendMessage({
-            action: 'elementUnselected',
-            selector: lastRule.selector
+    /* Storage */
+
+    /**
+     * Changes this site's data. Writes are queued, so quick actions don't overwrite each other.
+     * @returns {Promise<string>} error message, empty when the write succeeded
+     */
+    updateDomain(change) {
+        const host = this.currentDomain;
+        const write = this.writes.then(async () => {
+            const data = (await HideBoxStore.read([host]))[host] || { applyToSubdomains: false, rules: [] };
+            change(data);
+            await HideBoxStore.save(host, data);
+            return '';
+        }).catch((error) => {
+            console.error('HideBox: Error writing storage:', error);
+            return HideBoxStore.explain(error);
         });
-        
-        console.log('HideBox: Undid last selection');
-        this.showNotification('Đã hoàn tác selection gần nhất');
+        this.writes = write;
+        return write;
     }
 
-    saveSelectedElements() {
-        this.clearTempSelections();
-        this.toggleSelectionMode(false);
-        
-        console.log('HideBox: Exited selection mode');
-    }
-
-    clearTempSelections() {
-        this.selectedElements.clear();
-        this.tempRules = [];
-    }
-
-    highlightElement(element) {
-        if (!this.overlay) return;
-        
-        const rect = element.getBoundingClientRect();
-        const scrollX = window.pageXOffset || document.documentElement.scrollLeft;
-        const scrollY = window.pageYOffset || document.documentElement.scrollTop;
-        
-        this.overlay.style.left = (rect.left + scrollX) + 'px';
-        this.overlay.style.top = (rect.top + scrollY) + 'px';
-        this.overlay.style.width = rect.width + 'px';
-        this.overlay.style.height = rect.height + 'px';
-        this.overlay.style.display = 'block';
-        
-        this.overlay.className = 'hidebox-overlay';
-        if (this.selectedElements.has(element)) {
-            this.overlay.classList.add('selected');
-        }
-    }
-
-    updateTooltip(element, event) {
-        if (!this.tooltip) return;
-        
-        const info = this.selectorGenerator.getElementInfo(element);
-        if (!info) return;
-        
-        let content = '';
-        content += `<span class="hidebox-tooltip-line"><span class="hidebox-tooltip-tag">${info.tag.toUpperCase()}</span></span>`;
-        
-        if (info.id) {
-            content += `<span class="hidebox-tooltip-line"><span class="hidebox-tooltip-id">#${info.id}</span></span>`;
-        }
-        
-        if (info.classes.length > 0) {
-            const classText = info.classes.slice(0, 3).join(' ');
-            content += `<span class="hidebox-tooltip-line"><span class="hidebox-tooltip-class">.${classText}</span></span>`;
-        }
-        
-        if (info.text) {
-            const truncatedText = info.text.length > 30 ? info.text.substring(0, 30) + '...' : info.text;
-            content += `<span class="hidebox-tooltip-line">"${truncatedText}"</span>`;
-        }
-        
-        content += `<span class="hidebox-tooltip-line"><span class="hidebox-tooltip-size">${Math.round(info.rect.width)}×${Math.round(info.rect.height)}</span></span>`;
-        
-        this.tooltip.innerHTML = content;
-        
-
-        const scrollX = window.pageXOffset || document.documentElement.scrollLeft;
-        const scrollY = window.pageYOffset || document.documentElement.scrollTop;
-        
-        this.tooltip.style.left = (event.clientX + scrollX) + 'px';
-        this.tooltip.style.top = (event.clientY + scrollY) + 'px';
-        this.tooltip.style.display = 'block';
-    }
-
-    createOverlay() {
-        if (this.overlay) return;
-        
-        this.overlay = document.createElement('div');
-        this.overlay.className = 'hidebox-overlay';
-        this.overlay.style.display = 'none';
-        document.body.appendChild(this.overlay);
-    }
-
-    createTooltip() {
-        if (this.tooltip) return;
-        
-        this.tooltip = document.createElement('div');
-        this.tooltip.className = 'hidebox-tooltip';
-        this.tooltip.style.display = 'none';
-        document.body.appendChild(this.tooltip);
-    }
-
-    createIndicator() {
-        if (this.indicator) return;
-        
-        this.indicator = document.createElement('div');
-        this.indicator.className = 'hidebox-selection-indicator';
-        this.indicator.innerHTML = `
-            <svg class="hidebox-selection-indicator-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="12" cy="12" r="10"/>
-                <circle cx="12" cy="12" r="6"/>
-                <circle cx="12" cy="12" r="2"/>
-            </svg>
-            <span class="hidebox-selection-indicator-text">Chế độ chọn đang bật</span>
-        `;
-        document.body.appendChild(this.indicator);
-    }
-
-    createInstructions() {
-        if (this.instructions) return;
-        
-        this.instructions = document.createElement('div');
-        this.instructions.className = 'hidebox-instructions';
-        this.instructions.innerHTML = `
-            <div class="hidebox-instructions-title">
-                <svg style="width: 18px; height: 18px; vertical-align: middle; margin-right: 6px;" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <circle cx="12" cy="12" r="10"/>
-                    <circle cx="12" cy="12" r="6"/>
-                    <circle cx="12" cy="12" r="2"/>
-                </svg>
-                Hướng dẫn chọn phần tử
-            </div>
-            <ul class="hidebox-instructions-list">
-                <li class="hidebox-instructions-item">Click để chọn và lưu phần tử</li>
-                <li class="hidebox-instructions-item"><span class="hidebox-instructions-key">Shift+Click</span> chọn phần tử cha</li>
-                <li class="hidebox-instructions-item"><span class="hidebox-instructions-key">Ctrl+Click</span> bỏ chọn và xóa</li>
-                <li class="hidebox-instructions-item"><span class="hidebox-instructions-key">Ctrl+U</span> hoàn tác • <span class="hidebox-instructions-key">ESC</span> thoát</li>
-            </ul>
-            <div style="margin-top: 8px; font-size: 11px; opacity: 0.8;">
-                <svg style="width: 14px; height: 14px; vertical-align: middle;" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-                </svg>
-                <span class="hidebox-instructions-key">ESC</span> để thoát • Iframe được bảo vệ khỏi redirect
-            </div>
-        `;
-        document.body.appendChild(this.instructions);
-    }
-
-    removeOverlay() {
-        if (this.overlay) {
-            this.overlay.remove();
-            this.overlay = null;
-        }
-    }
-
-    removeTooltip() {
-        if (this.tooltip) {
-            this.tooltip.remove();
-            this.tooltip = null;
-        }
-    }
-
-    removeIndicator() {
-        if (this.indicator) {
-            this.indicator.remove();
-            this.indicator = null;
-        }
-    }
-
-    removeInstructions() {
-        if (this.instructions) {
-            this.instructions.remove();
-            this.instructions = null;
-        }
-    }
-
-    isHideBoxElement(element) {
-        return element.classList.contains('hidebox-overlay') ||
-               element.classList.contains('hidebox-tooltip') ||
-               element.classList.contains('hidebox-selection-indicator') ||
-               element.classList.contains('hidebox-instructions') ||
-               element.closest('.hidebox-overlay, .hidebox-tooltip, .hidebox-selection-indicator, .hidebox-instructions');
-    }
-
-    generateElementNote(element) {
-        const info = this.selectorGenerator.getElementInfo(element);
-        if (!info) return '';
-        
-        let note = info.tag.toUpperCase();
-        
-        if (info.id) {
-            note += ` #${info.id}`;
-        } else if (info.classes.length > 0) {
-            note += ` .${info.classes[0]}`;
-        }
-        
-        if (info.text && info.text.length > 0) {
-            const truncatedText = info.text.length > 20 ? info.text.substring(0, 20) + '...' : info.text;
-            note += ` "${truncatedText}"`;
-        }
-        
-        return note;
-    }
-
-    async saveRuleToStorage(rule) {
-        try {
-            const result = await chrome.storage.sync.get(['domains']);
-            const domains = result.domains || {};
-            
-            if (!domains[this.currentDomain]) {
-                domains[this.currentDomain] = {
-                    applyToSubdomains: false,
-                    rules: [],
-                    updatedAt: Date.now()
-                };
-            }
-            
-            const existingRuleIndex = domains[this.currentDomain].rules.findIndex(
-                existingRule => existingRule.selector === rule.selector
-            );
-            
-            if (existingRuleIndex === -1) {
-                domains[this.currentDomain].rules.push(rule);
-                domains[this.currentDomain].updatedAt = Date.now();
-                
-                await chrome.storage.sync.set({ domains });
-                
-                console.log(`HideBox: Saved rule for ${this.currentDomain}:`, rule.selector);
-                return true;
+    /**
+     * @returns {Promise<{rule: Object, wasDisabled: boolean}|{error: string}>}
+     */
+    async saveRule(rule) {
+        let saved = null;
+        const error = await this.updateDomain((data) => {
+            const existing = data.rules.find((item) => item.selector === rule.selector);
+            if (existing) {
+                saved = { rule: existing, wasDisabled: !existing.enabled };
+                existing.enabled = true;
             } else {
-                console.log('HideBox: Rule already exists for selector:', rule.selector);
-                return false;
-            }
-        } catch (error) {
-            console.error('HideBox: Error saving rule to storage:', error);
-            this.showNotification('Lỗi khi lưu rule');
-            return false;
-        }
-    }
-
-    async removeRuleFromStorage(selector) {
-        try {
-            const result = await chrome.storage.sync.get(['domains']);
-            const domains = result.domains || {};
-            
-            if (domains[this.currentDomain] && domains[this.currentDomain].rules) {
-                const originalLength = domains[this.currentDomain].rules.length;
-                domains[this.currentDomain].rules = domains[this.currentDomain].rules.filter(
-                    rule => rule.selector !== selector
-                );
-                
-                if (domains[this.currentDomain].rules.length < originalLength) {
-                    domains[this.currentDomain].updatedAt = Date.now();
-                    await chrome.storage.sync.set({ domains });
-                    console.log(`HideBox: Removed rule from ${this.currentDomain}:`, selector);
-                    return true;
-                }
-            }
-            
-            return false;
-        } catch (error) {
-            console.error('HideBox: Error removing rule from storage:', error);
-            this.showNotification('Lỗi khi xóa rule');
-            return false;
-        }
-    }
-
-    generateRuleId() {
-        return Date.now().toString(36) + Math.random().toString(36).substr(2);
-    }
-
-    handleSnooze(minutes) {
-        this.elementHider.setActive(false);
-        console.log(`HideBox: Domain snoozed for ${minutes} minutes`);
-        
-        this.showNotification(`Domain đã được tạm ngưng ${minutes} phút`);
-    }
-
-    blockAllIframes() {
-        // Add a transparent overlay to all iframes to prevent interaction
-        const iframes = document.querySelectorAll('iframe');
-        iframes.forEach(iframe => {
-            const blocker = document.createElement('div');
-            blocker.className = 'hidebox-iframe-protection';
-            blocker.style.cssText = `
-                position: absolute !important;
-                top: 0 !important;
-                left: 0 !important;
-                width: 100% !important;
-                height: 100% !important;
-                background: transparent !important;
-                z-index: 999998 !important;
-                pointer-events: auto !important;
-                cursor: crosshair !important;
-            `;
-            
-            // Position iframe in a container if not already
-            if (iframe.style.position !== 'absolute' && iframe.style.position !== 'relative') {
-                iframe.style.position = 'relative';
-            }
-            
-            // Add blocker as next sibling
-            if (iframe.parentNode) {
-                // Create wrapper if iframe doesn't have relative positioning context
-                const wrapper = document.createElement('div');
-                wrapper.style.cssText = `
-                    position: relative !important;
-                    display: inline-block !important;
-                    width: ${iframe.offsetWidth}px !important;
-                    height: ${iframe.offsetHeight}px !important;
-                `;
-                
-                iframe.parentNode.insertBefore(wrapper, iframe);
-                wrapper.appendChild(iframe);
-                wrapper.appendChild(blocker);
-                
-                // Store reference for cleanup
-                iframe.setAttribute('data-hidebox-wrapped', 'true');
+                data.rules.push(rule);
+                saved = { rule, wasDisabled: false };
             }
         });
-        
-        console.log(`HideBox: Blocked ${iframes.length} iframes from interaction`);
-    }
-
-    unblockAllIframes() {
-        // Remove all iframe protection overlays
-        const protections = document.querySelectorAll('.hidebox-iframe-protection');
-        protections.forEach(protection => protection.remove());
-        
-        // Unwrap iframes that were wrapped
-        const wrappedIframes = document.querySelectorAll('iframe[data-hidebox-wrapped="true"]');
-        wrappedIframes.forEach(iframe => {
-            const wrapper = iframe.parentNode;
-            if (wrapper && wrapper.classList && !wrapper.classList.contains('hidebox-iframe-protection')) {
-                wrapper.parentNode.insertBefore(iframe, wrapper);
-                wrapper.remove();
-                iframe.removeAttribute('data-hidebox-wrapped');
-            }
-        });
-        
-        console.log('HideBox: Restored iframe interactions');
-    }
-
-    showNotification(message, type = 'success') {
-        const notification = document.createElement('div');
-        const bgColor = type === 'warning' ? '#ffc107' : type === 'error' ? '#dc3545' : '#28a745';
-        
-        let icon = '';
-        if (type === 'success') {
-            icon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 18px; height: 18px; vertical-align: middle; margin-right: 6px;"><polyline points="20 6 9 17 4 12"/></svg>';
-        } else if (type === 'warning') {
-            icon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 18px; height: 18px; vertical-align: middle; margin-right: 6px;"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>';
-        } else if (type === 'error') {
-            icon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 18px; height: 18px; vertical-align: middle; margin-right: 6px;"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
-        }
-        
-        notification.style.cssText = `
-            position: fixed !important;
-            top: 20px !important;
-            right: 20px !important;
-            background: ${bgColor} !important;
-            color: white !important;
-            padding: 12px 16px !important;
-            border-radius: 6px !important;
-            font-family: system-ui !important;
-            font-size: 14px !important;
-            z-index: 2147483647 !important;
-            box-shadow: 0 4px 12px rgba(0,0,0,0.2) !important;
-            max-width: 350px !important;
-            word-wrap: break-word !important;
-            display: flex !important;
-            align-items: center !important;
-        `;
-        notification.innerHTML = icon + message;
-        document.body.appendChild(notification);
-        
-        setTimeout(() => {
-            if (notification.parentNode) {
-                notification.remove();
-            }
-        }, 3000);
+        return error ? { error } : saved;
     }
 }
 
 if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => {
-        new HideBoxContentScript();
-    });
+    document.addEventListener('DOMContentLoaded', () => new HideBoxContentScript());
 } else {
     new HideBoxContentScript();
 }

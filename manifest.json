@@ -1,8 +1,10 @@
 {
   "manifest_version": 3,
-  "name": "HideBox - Ẩn phần tử theo Domain",
-  "version": "1.0.0",
-  "description": "Cho phép ẩn các phần tử DOM không mong muốn và lưu cấu hình theo domain",
+  "name": "HideBox - Hide elements on any site",
+  "version": "1.2.0",
+  "description": "Point at anything on a web page and click to hide it. HideBox remembers your choices for each site.",
+  
+  "minimum_chrome_version": "114",
   
   "permissions": [
     "activeTab",
@@ -41,7 +43,7 @@
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
-      "js": ["content/selector-generator.js", "content/element-hider.js", "content/content-script.js"],
+      "js": ["shared/store.js", "content/selector-generator.js", "content/element-hider.js", "content/picker-ui.js", "content/content-script.js"],
       "css": ["content/overlay.css"],
       "run_at": "document_end",
       "all_frames": false
@@ -55,7 +57,7 @@
         "windows": "Alt+X",
         "mac": "Alt+X"
       },
-      "description": "Bật/tắt chế độ chọn phần tử"
+      "description": "Start or stop picking elements"
     },
     "snooze-domain": {
       "suggested_key": {
@@ -63,7 +65,7 @@
         "windows": "Alt+Z",
         "mac": "Alt+Z"
       },
-      "description": "Tạm thời vô hiệu hóa cho domain hiện tại"
+      "description": "Pause on this site for 15 minutes, or resume"
     }
   },
   
