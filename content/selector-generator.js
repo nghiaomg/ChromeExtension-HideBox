@@ -1,4 +1,4 @@
-// Selector Generator for HideBox - Tạo CSS selector ổn định
+// Selector generator for HideBox: builds stable CSS selectors
 class SelectorGenerator {
     constructor() {
         this.ignoredClasses = new Set([
@@ -7,7 +7,9 @@ class SelectorGenerator {
             // Framework-specific dynamic classes
             'ng-', 'vue-', 'react-', 'ember-',
             // Utility classes that might be dynamic
-            'is-', 'has-', 'js-'
+            'is-', 'has-', 'js-',
+            // HideBox's own classes
+            'hidebox-'
         ]);
 
         this.ignoredAttributes = new Set([
@@ -278,6 +280,34 @@ class SelectorGenerator {
     }
 
     /**
+     * Generate a selector that matches only this element.
+     * Less stable than generateSelector, so only used when the user asks for exactly one element.
+     * @returns {string|null}
+     */
+    generateUniquePath(element) {
+        const path = [];
+        for (let current = element; current?.parentElement; current = current.parentElement) {
+            const tag = current.tagName.toLowerCase();
+            if (current.id && !this.isDynamicValue(current.id)) {
+                path.unshift(`#${this.escapeSelector(current.id)}`);
+            } else {
+                const siblings = Array.from(current.parentElement.children)
+                    .filter(sibling => sibling.tagName === current.tagName);
+                path.unshift(`${tag}:nth-of-type(${siblings.indexOf(current) + 1})`);
+            }
+
+            const selector = path.join(' > ');
+            try {
+                const matches = document.querySelectorAll(selector);
+                if (matches.length === 1 && matches[0] === element) return selector;
+            } catch (error) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    /**
      * Check if a value appears to be dynamic (contains timestamps, hashes, etc.)
      */
     isDynamicValue(value) {
@@ -461,6 +491,37 @@ class SelectorGenerator {
         
         info.attributes = attributes;
         return info;
+    }
+
+    /**
+     * Plain-language kind of an element, e.g. "Image", "Frame"
+     */
+    kindOf(element) {
+        const kinds = {
+            a: 'Link', article: 'Article', aside: 'Sidebar', button: 'Button', canvas: 'Canvas',
+            dialog: 'Dialog', footer: 'Footer', form: 'Form', header: 'Header',
+            h1: 'Heading', h2: 'Heading', h3: 'Heading', h4: 'Heading', h5: 'Heading', h6: 'Heading',
+            iframe: 'Frame', img: 'Image', input: 'Input', li: 'List item', nav: 'Navigation', ol: 'List',
+            p: 'Paragraph', picture: 'Image', section: 'Section', select: 'Dropdown', svg: 'Icon',
+            table: 'Table', textarea: 'Text box', ul: 'List', video: 'Video'
+        };
+        const roles = { banner: 'Header', button: 'Button', dialog: 'Dialog', navigation: 'Navigation' };
+        return roles[element.getAttribute('role')] || kinds[element.tagName.toLowerCase()] || 'Block';
+    }
+
+    /**
+     * Short name for the rule list: the kind plus the words people see on it
+     */
+    describe(element) {
+        const clean = (value) => (value || '').replace(/\s+/g, ' ').trim();
+        const text = clean(element.getAttribute('aria-label')) || clean(element.getAttribute('alt')) ||
+            clean(element.innerText) || clean(element.getAttribute('title'));
+        const kind = this.kindOf(element);
+        if (text) return `${kind} “${text.length > 40 ? text.slice(0, 40).trim() + '…' : text}”`;
+
+        const className = Array.from(element.classList).find(cls => !this.isDynamicClass(cls));
+        if (element.id && !this.isDynamicValue(element.id)) return `${kind} #${element.id}`;
+        return className ? `${kind} .${className}` : kind;
     }
 
     /**

@@ -1,134 +1,100 @@
 <!DOCTYPE html>
-<html lang="vi">
+<html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>HideBox</title>
-    <link rel="stylesheet" href="icons.css">
     <link rel="stylesheet" href="popup.css">
 </head>
 <body>
-    <div id="app">
-        <header class="header">
-            <div class="logo">
-                <img src="../icons/icon32.png" alt="HideBox" class="logo-icon">
-                <h1 class="title">HideBox 1.1+2</h1>
-            </div>
-            <div class="domain-info">
-                <span id="current-domain" class="domain-text">Đang tải...</span>
+    <div id="app" data-state="loading">
+        <header class="site">
+            <img src="../icons/icon.svg" alt="" class="site-mark" width="28" height="28">
+            <div class="site-text">
+                <h1 id="site-name">HideBox</h1>
+                <p id="site-status" role="status"></p>
             </div>
         </header>
 
-        <main class="main-content">
-            <!-- Điều khiển chính -->
-            <section class="controls">
-                <button id="toggle-selection" class="btn btn-primary">
-                    <span class="btn-icon icon icon-lg icon-target"></span>
-                    <span class="btn-text">Bật chế độ chọn</span>
-                </button>
-                
-                <div class="control-buttons">
-                    <button id="snooze-btn" class="btn btn-secondary" title="Tạm ngưng cho domain này">
-                        <span class="btn-icon icon icon-lg icon-sleep"></span>
-                        <span class="btn-text">Snooze</span>
-                    </button>
-                    
-                    <div class="dropdown" id="snooze-dropdown">
-                        <button data-minutes="5">5 phút</button>
-                        <button data-minutes="15">15 phút</button>
-                        <button data-minutes="60">60 phút</button>
-                    </div>
-                </div>
-            </section>
+        <div class="pick when-ready">
+            <button id="pick-btn" class="btn btn-main" type="button">
+                <span id="pick-label">Pick an element to hide</span>
+                <kbd id="pick-key"></kbd>
+            </button>
+        </div>
 
-            <!-- Danh sách rules -->
-            <section class="rules-section">
-                <div class="section-header">
-                    <h2>Phần tử đã ẩn</h2>
-                    <div class="rule-count">
-                        <span id="rule-count">0</span> rules
-                    </div>
-                </div>
-                
-                <div id="rules-list" class="rules-list">
-                    <!-- Sẽ được populate bởi JavaScript -->
-                </div>
-                
-                <div id="empty-state" class="empty-state">
-                    <div class="empty-icon icon icon-xl icon-box" style="width: 48px; height: 48px; opacity: 0.5; margin: 0 auto 12px;"></div>
-                    <p>Chưa có phần tử nào được ẩn cho domain này</p>
-                    <p class="empty-subtitle">Bấm "Bật chế độ chọn" để bắt đầu</p>
-                </div>
-            </section>
+        <section class="rules when-ready" aria-labelledby="rules-title">
+            <div class="rules-head" id="rules-head">
+                <h2 id="rules-title">Hidden on this site</h2>
+                <button id="clear-btn" class="link" type="button">Remove all</button>
+            </div>
 
-            <!-- Cài đặt domain -->
-            <section class="domain-settings">
-                <div class="setting-item">
-                    <label class="setting-label">
-                        <input type="checkbox" id="apply-subdomains" class="setting-checkbox">
-                        <span class="setting-text">Áp dụng cho tất cả subdomain</span>
-                    </label>
-                </div>
-            </section>
+            <ul id="rules-list"></ul>
 
-            <!-- Nút hành động -->
-            <section class="actions">
-                <div class="action-buttons">
-                    <button id="export-btn" class="btn btn-outline" title="Xuất cấu hình">
-                        <span class="btn-icon icon icon-upload"></span>
-                        <span class="btn-text">Xuất</span>
-                    </button>
-                    
-                    <button id="import-btn" class="btn btn-outline" title="Nhập cấu hình">
-                        <span class="btn-icon icon icon-download"></span>
-                        <span class="btn-text">Nhập</span>
-                    </button>
-                    
-                    <button id="clear-domain-btn" class="btn btn-danger" title="Xóa tất cả rules cho domain này">
-                        <span class="btn-icon icon icon-trash"></span>
-                        <span class="btn-text">Xóa tất cả</span>
-                    </button>
+            <div id="empty" class="empty">
+                <div class="empty-page" aria-hidden="true">
+                    <i></i><i></i><b></b><i></i><i></i>
                 </div>
-            </section>
-        </main>
+                <p id="empty-text"></p>
+            </div>
+        </section>
 
-        <!-- Status bar -->
-        <footer class="status-bar">
-            <div id="status-message" class="status-message"></div>
+        <section class="settings when-ready" aria-label="Settings for this site">
+            <div class="setting" id="pause-row">
+                <span id="pause-label">Pause</span>
+                <div class="segments" id="pause-options" role="group" aria-labelledby="pause-label">
+                    <button type="button" data-minutes="5">5 min</button>
+                    <button type="button" data-minutes="15">15 min</button>
+                    <button type="button" data-minutes="60">1 hour</button>
+                </div>
+                <button type="button" class="btn btn-small" id="resume-btn" hidden>Resume</button>
+            </div>
+            <div class="setting" id="subdomain-row">
+                <span>
+                    <span id="subdomain-label">Include subdomains</span>
+                    <code id="subdomain-pattern"></code>
+                </span>
+                <button type="button" class="switch" id="subdomain-switch" role="switch"
+                        aria-checked="false" aria-labelledby="subdomain-label"></button>
+            </div>
+        </section>
+
+        <div class="blocked">
+            <p><strong>HideBox can't run here.</strong></p>
+            <p>Chrome doesn't let extensions change its built-in pages or the extension store. Open any website and try again.</p>
+        </div>
+
+        <footer class="data">
+            <span>Data for all sites</span>
+            <button id="export-btn" class="link" type="button">Export</button>
+            <button id="import-btn" class="link" type="button">Import</button>
         </footer>
+
+        <div id="notice" class="notice" role="status" hidden>
+            <p id="notice-text"></p>
+            <div id="notice-actions"></div>
+        </div>
     </div>
 
-    <!-- Hidden file input for import -->
-    <input type="file" id="import-file-input" accept=".json" style="display: none;">
+    <input type="file" id="import-file" accept=".json,application/json" hidden>
 
-    <!-- Rule item template -->
-    <template id="rule-item-template">
-        <div class="rule-item" data-rule-id="">
-            <div class="rule-content">
-                <div class="rule-header">
-                    <div class="rule-info">
-                        <span class="rule-selector"></span>
-                        <span class="rule-note"></span>
-                    </div>
-                    <div class="rule-controls">
-                        <button class="toggle-rule-btn" title="Bật/Tắt rule">
-                            <span class="toggle-icon icon icon-eye"></span>
-                        </button>
-                        <button class="edit-rule-btn" title="Sửa ghi chú">
-                            <span class="edit-icon icon icon-edit"></span>
-                        </button>
-                        <button class="delete-rule-btn" title="Xóa rule">
-                            <span class="delete-icon icon icon-trash"></span>
-                        </button>
-                    </div>
-                </div>
-                <div class="rule-details">
-                    <span class="rule-tag"></span>
-                </div>
+    <template id="rule-template">
+        <li class="rule">
+            <span class="thumb" aria-hidden="true"></span>
+            <div class="rule-text">
+                <button type="button" class="rule-name" title="Click to rename"></button>
+                <p class="rule-meta"><span class="rule-count"></span><code class="rule-selector"></code></p>
             </div>
-        </div>
+            <button type="button" class="switch" role="switch"></button>
+            <button type="button" class="icon-btn rule-delete" title="Remove">
+                <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor"
+                     stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M2.5 4.5h11M6 4.5v-2h4v2M4 4.5l.6 9h6.8l.6-9M6.7 7v4M9.3 7v4"/>
+                </svg>
+            </button>
+        </li>
     </template>
 
+    <script src="../shared/store.js"></script>
     <script src="popup.js"></script>
 </body>
 </html>

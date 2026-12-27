@@ -1,7 +1,10 @@
 // Background Service Worker for HideBox Chrome Extension (MV3)
+importScripts('/shared/store.js');
+
 class HideBoxBackground {
     constructor() {
         this.initializeEventListeners();
+        this.migrateStorage();
         console.log('HideBox: Background service worker initialized');
     }
 
@@ -26,9 +29,11 @@ class HideBoxBackground {
             this.handleMessage(message, sender, sendResponse);
         });
 
-        // Storage changes - sync between tabs
+        // Another computer still on the old version can sync the old key over at any time
         chrome.storage.onChanged.addListener((changes, namespace) => {
-            this.handleStorageChanged(changes, namespace);
+            if (namespace === 'sync' && changes[HideBoxStore.LEGACY_KEY]?.newValue) {
+                this.migrateStorage();
+            }
         });
 
         // Alarm for snooze cleanup (optional)
@@ -44,19 +49,12 @@ class HideBoxBackground {
             console.log('HideBox: Extension installed');
             await this.initializeStorage();
             this.showWelcomeNotification();
-        } else if (details.reason === 'update') {
-            console.log('HideBox: Extension updated');
-            await this.migrateStorage(details.previousVersion);
         }
     }
 
     async initializeStorage() {
         try {
-            const result = await chrome.storage.sync.get(['domains', 'settings']);
-            
-            if (!result.domains) {
-                await chrome.storage.sync.set({ domains: {} });
-            }
+            const result = await chrome.storage.sync.get(['settings']);
 
             if (!result.settings) {
                 const defaultSettings = {
@@ -75,38 +73,15 @@ class HideBoxBackground {
         }
     }
 
-    async migrateStorage(previousVersion) {
+    async migrateStorage() {
         try {
-            const result = await chrome.storage.sync.get(['domains', 'settings']);
-            let needsUpdate = false;
-
-            if (this.compareVersions(previousVersion, '1.0.0') < 0) {
-                console.log('HideBox: Migrating from version', previousVersion);
-                needsUpdate = true;
-            }
-
-            if (needsUpdate) {
-                await chrome.storage.sync.set({ domains: result.domains || {} });
+            if (await HideBoxStore.migrate()) {
                 console.log('HideBox: Storage migration completed');
             }
         } catch (error) {
+            // The old key is only removed after the new ones are written, so nothing is lost
             console.error('HideBox: Error migrating storage:', error);
         }
-    }
-
-    compareVersions(a, b) {
-        const aParts = a.split('.').map(Number);
-        const bParts = b.split('.').map(Number);
-        
-        for (let i = 0; i < Math.max(aParts.length, bParts.length); i++) {
-            const aPart = aParts[i] || 0;
-            const bPart = bParts[i] || 0;
-            
-            if (aPart < bPart) return -1;
-            if (aPart > bPart) return 1;
-        }
-        
-        return 0;
     }
 
     async handleTabUpdated(tabId, changeInfo, tab) {
@@ -119,24 +94,10 @@ class HideBoxBackground {
         }
 
         try {
-            const url = new URL(tab.url);
-            const domain = url.hostname;
-
-            const rules = await this.getRulesForDomain(domain);
-            
-            if (rules.length > 0) {
-                const isSnoozed = await this.isDomainSnoozed(domain);
-                
-                if (!isSnoozed) {
-                    await this.ensureContentScriptInjected(tabId);
-                    
-                    chrome.tabs.sendMessage(tabId, {
-                        action: 'updateRules',
-                        domain: domain,
-                        rules: rules
-                    }).catch(() => {
-                    });
-                }
+            // The content script loads its own rules, it only has to be there
+            const site = await HideBoxStore.resolve(new URL(tab.url).hostname);
+            if (site?.data.rules.some(rule => rule.enabled)) {
+                await this.ensureContentScriptInjected(tabId);
             }
         } catch (error) {
             console.warn('HideBox: Error handling tab update:', error);
@@ -154,8 +115,10 @@ class HideBoxBackground {
                 await chrome.scripting.executeScript({
                     target: { tabId: tabId },
                     files: [
+                        'shared/store.js',
                         'content/selector-generator.js',
                         'content/element-hider.js',
+                        'content/picker-ui.js',
                         'content/content-script.js'
                     ]
                 });
@@ -170,38 +133,6 @@ class HideBoxBackground {
                 console.warn('HideBox: Failed to inject content script:', injectionError);
             }
         }
-    }
-
-    async getRulesForDomain(domain) {
-        try {
-            const result = await chrome.storage.sync.get(['domains']);
-            const domains = result.domains || {};
-
-            let domainData = domains[domain];
-            let rules = [];
-
-            if (domainData && domainData.rules) {
-                rules = domainData.rules.filter(rule => rule.enabled);
-            }
-
-            if (rules.length === 0) {
-                for (const [storedDomain, data] of Object.entries(domains)) {
-                    if (data.applyToSubdomains && this.isSubdomain(domain, storedDomain)) {
-                        rules = (data.rules || []).filter(rule => rule.enabled);
-                        break;
-                    }
-                }
-            }
-
-            return rules;
-        } catch (error) {
-            console.error('HideBox: Error getting rules for domain:', error);
-            return [];
-        }
-    }
-
-    isSubdomain(hostname, parentDomain) {
-        return hostname.endsWith('.' + parentDomain) || hostname === parentDomain;
     }
 
     async isDomainSnoozed(domain) {
@@ -241,7 +172,11 @@ class HideBoxBackground {
                     break;
 
                 case 'snooze-domain':
-                    await this.snoozeDomain(activeTab, 15); // Default 15 minutes
+                    if (await this.isDomainSnoozed(new URL(activeTab.url).hostname)) {
+                        await this.resumeDomain(activeTab);
+                    } else {
+                        await this.snoozeDomain(activeTab, 15); // Default 15 minutes
+                    }
                     break;
             }
         } catch (error) {
@@ -278,6 +213,15 @@ class HideBoxBackground {
         }
     }
 
+    async resumeDomain(tab) {
+        const domain = new URL(tab.url).hostname;
+        await this.cleanupExpiredSnooze(domain);
+        if (chrome.alarms) {
+            chrome.alarms.clear(`snooze-${domain}`);
+        }
+        chrome.tabs.sendMessage(tab.id, { action: 'resumeDomain' }).catch(() => {});
+    }
+
     handleMessage(message, sender, sendResponse) {
         switch (message.action) {
             case 'ping':
@@ -290,181 +234,8 @@ class HideBoxBackground {
                     .catch(error => sendResponse({ error: error.message }));
                 return true; // Keep message channel open
 
-            case 'saveSelectedElements':
-                this.saveElementRules(message.rules, sender.tab)
-                    .then(result => sendResponse(result))
-                    .catch(error => sendResponse({ error: error.message }));
-                return true; // Keep message channel open
-
-            case 'getDomainStats':
-                this.getDomainStats(message.domain)
-                    .then(stats => sendResponse(stats))
-                    .catch(error => sendResponse({ error: error.message }));
-                return true;
-
-            case 'exportAllData':
-                this.exportAllData()
-                    .then(data => sendResponse(data))
-                    .catch(error => sendResponse({ error: error.message }));
-                return true;
-
-            case 'importData':
-                this.importData(message.data)
-                    .then(result => sendResponse(result))
-                    .catch(error => sendResponse({ error: error.message }));
-                return true;
-
             default:
                 sendResponse({ error: 'Unknown action' });
-        }
-    }
-
-    async saveElementRules(rules, tab) {
-        try {
-            if (!tab?.url) {
-                throw new Error('Invalid tab');
-            }
-
-            const url = new URL(tab.url);
-            const domain = url.hostname;
-
-            const result = await chrome.storage.sync.get(['domains']);
-            const domains = result.domains || {};
-            
-            if (!domains[domain]) {
-                domains[domain] = {
-                    applyToSubdomains: false,
-                    rules: [],
-                    updatedAt: Date.now()
-                };
-            }
-
-            for (const rule of rules) {
-                const exists = domains[domain].rules.some(
-                    existingRule => existingRule.selector === rule.selector
-                );
-                
-                if (!exists) {
-                    domains[domain].rules.push(rule);
-                }
-            }
-
-            domains[domain].updatedAt = Date.now();
-            await chrome.storage.sync.set({ domains });
-
-            console.log(`HideBox: Saved ${rules.length} rules for domain ${domain}`);
-            return { success: true, domain, rulesCount: rules.length };
-        } catch (error) {
-            console.error('HideBox: Error saving rules:', error);
-            throw error;
-        }
-    }
-
-    async getDomainStats(domain) {
-        try {
-            const result = await chrome.storage.sync.get(['domains']);
-            const domains = result.domains || {};
-            const domainData = domains[domain];
-
-            if (!domainData) {
-                return { domain, rulesCount: 0, enabledRulesCount: 0 };
-            }
-
-            const rulesCount = domainData.rules.length;
-            const enabledRulesCount = domainData.rules.filter(rule => rule.enabled).length;
-
-            return {
-                domain,
-                rulesCount,
-                enabledRulesCount,
-                applyToSubdomains: domainData.applyToSubdomains,
-                updatedAt: domainData.updatedAt
-            };
-        } catch (error) {
-            console.error('HideBox: Error getting domain stats:', error);
-            throw error;
-        }
-    }
-
-    async exportAllData() {
-        try {
-            const syncResult = await chrome.storage.sync.get(null);
-            const localResult = await chrome.storage.local.get(['snooze']);
-
-            return {
-                domains: syncResult.domains || {},
-                settings: syncResult.settings || {},
-                snooze: localResult.snooze || {},
-                exportedAt: new Date().toISOString(),
-                version: chrome.runtime.getManifest().version
-            };
-        } catch (error) {
-            console.error('HideBox: Error exporting data:', error);
-            throw error;
-        }
-    }
-
-    async importData(data) {
-        try {
-            if (!data.domains || typeof data.domains !== 'object') {
-                throw new Error('Invalid data format');
-            }
-
-            const result = await chrome.storage.sync.get(['domains']);
-            const currentDomains = result.domains || {};
-            
-            const mergedDomains = { ...currentDomains, ...data.domains };
-            
-            await chrome.storage.sync.set({ domains: mergedDomains });
-
-            if (data.settings) {
-                await chrome.storage.sync.set({ settings: data.settings });
-            }
-
-            console.log('HideBox: Data imported successfully');
-            return { success: true };
-        } catch (error) {
-            console.error('HideBox: Error importing data:', error);
-            throw error;
-        }
-    }
-
-    handleStorageChanged(changes, namespace) {
-        if (namespace === 'sync' && changes.domains) {
-            this.notifyTabsAboutStorageChange(changes.domains);
-        }
-    }
-
-    async notifyTabsAboutStorageChange(domainsChange) {
-        try {
-            const tabs = await chrome.tabs.query({});
-            
-            for (const tab of tabs) {
-                if (!tab.url || !tab.url.startsWith('http')) continue;
-                
-                try {
-                    const url = new URL(tab.url);
-                    const domain = url.hostname;
-                    
-                    const newValue = domainsChange.newValue || {};
-                    const domainData = newValue[domain];
-                    
-                    if (domainData) {
-                        const enabledRules = domainData.rules.filter(rule => rule.enabled);
-                        
-                        chrome.tabs.sendMessage(tab.id, {
-                            action: 'updateRules',
-                            domain: domain,
-                            rules: enabledRules
-                        }).catch(() => {
-                        });
-                    }
-                } catch (error) {
-                    console.error('HideBox: Error notifying tabs about storage change:', error);
-                }
-            }
-        } catch (error) {
-            console.error('HideBox: Error notifying tabs about storage change:', error);
         }
     }
 

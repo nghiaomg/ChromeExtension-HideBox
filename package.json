@@ -1,11 +1,11 @@
 {
   "name": "hidebox-chrome-extension",
-  "version": "1.1.0",
-  "description": "Chrome Extension để ẩn các phần tử DOM không mong muốn theo domain",
+  "version": "1.2.0",
+  "description": "Chrome extension that hides unwanted page elements and remembers them for each site",
   "scripts": {
     "build": "echo 'Building extension...' && npm run validate",
     "validate": "echo 'Validating manifest...' && node -e \"console.log('Manifest validation:', JSON.parse(require('fs').readFileSync('manifest.json', 'utf8')).name)\"",
-    "pack": "echo 'Creating extension package...' && zip -r hidebox-extension.zip . -x '*.git*' 'node_modules/*' 'package*.json' '*.md' 'icons/create_icons.py'",
+    "pack": "echo 'Creating extension package...' && zip -r hidebox-extension.zip . -x '*.git*' 'node_modules/*' 'package*.json' '*.md' 'docs/*'",
     "dev": "echo 'Extension ready for development. Load in Chrome://extensions/'",
     "lint": "echo 'Linting JavaScript files...'",
     "test": "echo 'No tests specified yet'"
@@ -22,12 +22,12 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/yourusername/HideBox.git"
+    "url": "https://github.com/nghiaomg/ChromeExtension-HideBox.git"
   },
   "bugs": {
-    "url": "https://github.com/yourusername/HideBox/issues"
+    "url": "https://github.com/nghiaomg/ChromeExtension-HideBox/issues"
   },
-  "homepage": "https://github.com/yourusername/HideBox#readme",
+  "homepage": "https://github.com/nghiaomg/ChromeExtension-HideBox#readme",
   "devDependencies": {},
   "engines": {
     "node": ">=14.0.0"

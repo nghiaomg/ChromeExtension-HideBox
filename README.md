@@ -1,211 +1,219 @@
-# HideBox - Chrome Extension MV3
+<p align="center">
+  <img src="icons/icon128.png" width="96" height="96" alt="HideBox icon">
+</p>
 
-> **Ẩn Khung DIV Theo Domain** - Cho phép người dùng chọn và ẩn các phần tử DOM không mong muốn trên website, với cấu hình lưu trữ theo domain.
+<h1 align="center">HideBox</h1>
 
-## 🎯 Tính năng chính
+<p align="center">
+  Point at anything on a web page and click to hide it.<br>
+  HideBox remembers your choices for each site.
+</p>
 
-- **🎯 Chế độ chọn phần tử**: Bật/tắt bằng icon popup hoặc phím tắt `Alt+X`
-- **👁️ Lưu và ẩn tức thì**: Phần tử được chọn sẽ lưu và ẩn ngay lập tức theo domain
-- **🌐 Lưu theo domain**: Cấu hình được lưu theo hostname, không phụ thuộc đường dẫn
-- **🔄 Áp dụng tự động**: Tự động ẩn phần tử khi truy cập bất kỳ trang nào trong cùng domain
-- **🛡️ Iframe Protection**: Chặn redirect khi click iframe quảng cáo, cho phép ẩn iframe an toàn
-- **⚙️ Quản lý danh sách**: Popup cho phép bật/tắt, sửa ghi chú, xóa từng rule
-- **📤📥 Xuất/Nhập**: Backup và restore toàn bộ cấu hình
-- **😴 Tạm thời vô hiệu**: Snooze domain trong 5/15/60 phút
-- **🌍 Hỗ trợ subdomain**: Tuỳ chọn áp dụng cho tất cả subdomain
-- **⌨️ Phím tắt toàn diện**: ESC để thoát, Ctrl+U để undo, với multiple event listeners
+<p align="center">
+  <img src="https://img.shields.io/badge/Chrome-Manifest%20V3-4285F4" alt="Manifest V3">
+  <img src="https://img.shields.io/badge/Chrome-114%2B-555555" alt="Chrome 114 or later">
+  <img src="https://img.shields.io/badge/license-MIT-2ea44f" alt="MIT license">
+</p>
 
-## 🚀 Cài đặt
+![Hiding a banner, three ads, a video frame, a newsletter box and a cookie bar, leaving a clean article](docs/images/demo.gif)
 
-### Từ Chrome Web Store
-*(Sẽ cập nhật khi extension được publish)*
+## Contents
 
-### Cài đặt thủ công (Developer Mode)
+- [Features](#features)
+- [Installation](#installation)
+- [Usage](#usage)
+- [Keyboard shortcuts](#keyboard-shortcuts)
+- [Privacy and permissions](#privacy-and-permissions)
+- [How it works](#how-it-works)
+- [Known limitations](#known-limitations)
+- [Development](#development)
+- [Roadmap](#roadmap)
+- [Changelog](#changelog)
 
-1. **Clone repository**:
+## Features
+
+### See what will disappear before you click
+
+The element under your pointer is covered in a red film, along with everything else the same rule would hide. A label shows what it is and how big it is. Use `↑` and `↓` to widen or narrow the selection.
+
+![Three sponsored cards highlighted together while picking](docs/images/picker-preview.png)
+
+### Hide one, or all of them
+
+When a rule would match more than one element, HideBox asks first. While you pick, your clicks land on HideBox instead of the page, so selecting an ad or a link doesn't open it.
+
+![The control bar asking whether to hide just this element or all three](docs/images/picker-choose.png)
+
+### Keep the page clean on every visit
+
+Hidden items are saved per site and applied again each time you come back, including to content that loads later.
+
+![A news page before and after hiding the ads, newsletter box and cookie bar](docs/images/before-after.png)
+
+### Manage everything from the toolbar
+
+Each item has a readable name, a miniature showing where it was on the page, and a switch to bring it back. Click a name to rename it. The popup follows your system's light or dark theme.
+
+![The HideBox popup in light and dark themes](docs/images/popup.png)
+
+### Pause, undo and start over
+
+Pause HideBox on a site for 5, 15 or 60 minutes; hiding resumes by itself when the time is up. A removed item can be restored right away, and removing everything asks for confirmation.
+
+![The popup while paused, after removing an item, and with nothing hidden](docs/images/popup-states.png)
+
+### Also included
+
+- **Subdomains:** optionally apply a site's items to all of its subdomains.
+- **Export and import:** back up every site to a JSON file, or move it to another browser. Import shows what the file contains and asks before replacing your data.
+
+## Installation
+
+HideBox isn't on the Chrome Web Store yet, so load it unpacked. It needs Chrome 114 or later.
+
+1. Clone the repository:
+
    ```bash
    git clone https://github.com/nghiaomg/ChromeExtension-HideBox.git
-   cd ChromeExtension-HideBox
    ```
 
-2. **Mở Chrome Extension Manager**:
-   - Vào `chrome://extensions/`
-   - Bật **Developer mode** (góc phải trên)
+2. Open `chrome://extensions` and turn on **Developer mode** (top right).
+3. Click **Load unpacked** and select the `ChromeExtension-HideBox` folder.
+4. Pin HideBox to the toolbar, then reload any tabs that were already open.
 
-3. **Load extension**:
-   - Click **Load unpacked**
-   - Chọn thư mục `ChromeExtension-HideBox`
-   - Extension sẽ xuất hiện trong thanh công cụ
+**Updating:** pull the latest code, click the reload icon on the HideBox card in `chrome://extensions`, then reload your tabs. Data saved by older versions is converted automatically.
 
-## 📖 Hướng dẫn sử dụng
+## Usage
 
-### Chọn phần tử để ẩn
+1. Click the HideBox icon, then **Pick an element to hide**, or press `Alt+X`.
+2. Point at what you want gone and click it. It's hidden and saved at once.
+3. Keep picking. **Undo** brings back the last item.
+4. Press **Done** or `Esc` to finish.
 
-1. **Bật chế độ chọn**:
-   - Click icon HideBox trên toolbar
-   - Bấm **"Bật chế độ chọn"** hoặc phím `Alt+X`
+To change something later, open the popup on that site:
 
-2. **Chọn phần tử**:
-   - Di chuột để highlight phần tử
-   - **Click** để chọn và lưu ngay lập tức
-   - **Shift+Click** để chọn phần tử cha
-   - **Ctrl+Click** để bỏ chọn và xóa khỏi storage
-   - **🛡️ Iframe**: Click vào iframe quảng cáo sẽ được chặn redirect và chọn an toàn
+| To | Do this |
+| --- | --- |
+| Show an item again | Turn its switch off |
+| Rename an item | Click its name, type, press `Enter` |
+| Delete an item | Click the trash icon (**Undo** appears briefly) |
+| Delete all items for the site | Click **Remove all** and confirm |
+| Stop hiding for a while | Choose a time next to **Pause** |
 
-3. **Thoát chế độ chọn**:
-   - Bấm **Escape** để thoát chế độ chọn
-   - Hoặc click icon HideBox lần nữa
+## Keyboard shortcuts
 
-### Quản lý rules
+| Shortcut | Where | Action |
+| --- | --- | --- |
+| `Alt+X` | Any website | Start or stop picking |
+| `Alt+Z` | Any website | Pause the site for 15 minutes, or resume |
+| `↑` / `↓` | While picking | Select wider / narrower |
+| `Enter` | While picking | Hide the highlighted element |
+| `Shift` + click | While picking | Hide the surrounding element |
+| `Ctrl+Z` or `Ctrl+U` | While picking | Undo the last item |
+| `Esc` | While picking | Cancel the question, or finish |
 
-- **Bật/Tắt rule**: Click icon mắt bên cạnh rule
-- **Sửa ghi chú**: Click icon bút chì
-- **Xóa rule**: Click icon thùng rác
-- **Xóa tất cả**: Bấm **"Xóa tất cả"** (cần xác nhận)
+On macOS, `Cmd` also works for undo. You can change `Alt+X` and `Alt+Z` at `chrome://extensions/shortcuts`.
 
-### Phím tắt
+## Privacy and permissions
 
-- `Alt+X`: Bật/tắt chế độ chọn
-- `Alt+Z`: Snooze domain hiện tại
-- `Ctrl+U`: Undo selection gần nhất (trong chế độ chọn)
-- `Escape`: Thoát chế độ chọn (với multiple event listeners để đảm bảo luôn hoạt động)
-- `Enter`: Thoát chế độ chọn (vì phần tử đã được lưu tự động)
+HideBox makes no network requests and has no analytics.
 
-## ⚙️ Cấu hình nâng cao
+It stores the hostnames where you hid something and, for each item, a CSS selector, its position and a name. The name can include up to 40 characters of the element's visible text. This lives in `chrome.storage.sync`, so **with Chrome sync on, Chrome may sync it through your Google account**. To move items between computers reliably, use export and import.
 
-### Subdomain Support
-- Bật **"Áp dụng cho tất cả subdomain"** để rules hoạt động trên `*.domain.com`
-- Ví dụ: Rule cho `example.com` sẽ áp dụng cho `www.example.com`, `m.example.com`
+| Permission | Why it's needed |
+| --- | --- |
+| Access to all sites | Hide elements on whichever sites you choose |
+| `storage` | Save your items and the pause state |
+| `scripting` | Load HideBox into tabs that were open before it was installed |
+| `tabs`, `activeTab` | Read the current site's hostname and talk to the page |
+| `alarms` | Clean up after a pause ends |
 
-### Xuất/Nhập cấu hình
-- **Xuất**: Tải file JSON chứa toàn bộ rules
-- **Nhập**: Upload file JSON để restore cấu hình
-- Hữu ích cho backup hoặc chia sẻ giữa nhiều máy
+## How it works
 
-### Snooze Domain
-- Tạm thời vô hiệu hóa extension cho domain hiện tại
-- Chọn thời gian: 5, 15, hoặc 60 phút
-- Tự động khôi phục sau khi hết thời gian
+### Choosing a selector
 
-## 🔧 Cách hoạt động
+HideBox builds a CSS selector for what you pick, preferring the most stable option available:
 
-### Selector Generation
-Extension tạo CSS selector ổn định theo thứ tự ưu tiên:
+1. A unique `id`
+2. Attributes such as `data-*`, `name`, `role` or `aria-label`
+3. A combination of class names
+4. The element's path in the page
+5. Its position among siblings
 
-1. **Unique ID** (`#element-id`)
-2. **Stable attributes** (`[data-attr="value"]`)
-3. **Class combinations** (`.class1.class2`)
-4. **Structural path** (`div > .container > span:nth-of-type(2)`)
-5. **Position fallback** (`div:nth-of-type(3)`)
-
-### Auto-Apply Rules
-- **MutationObserver** theo dõi thay đổi DOM
-- Tự động áp dụng rules khi có phần tử mới
-- Hỗ trợ Single Page Applications (SPA)
+Values that look generated, such as hashes and timestamps, are skipped.
 
 ### Storage
-- **Chrome Sync Storage**: Đồng bộ rules giữa các thiết bị
-- **Local Storage**: Lưu trạng thái snooze tạm thời
-- **Format**: JSON có thể đọc được và backup
 
-### 🛡️ Iframe Protection System
-Extension có hệ thống bảo vệ toàn diện chống iframe redirect:
+Each site has its own key, `site:<hostname>`. Chrome limits sync storage to 8 KB per key and 100 KB in total, which is roughly **36 items per site and 450 overall** with short selectors, and fewer with long ones. HideBox tells you when a limit is reached.
 
-1. **Global Protection**: Khi bật selection mode, tất cả iframe được cover bởi transparent overlay
-2. **Event Blocking**: `stopImmediatePropagation()` chặn triệt để event propagation
-3. **Visual Feedback**: Red border animation khi click iframe để xác nhận đã chặn redirect
-4. **Auto Cleanup**: Tự động restore iframe functionality khi tắt selection mode
-5. **Safe Selection**: Iframe được chọn như element bình thường mà không trigger redirect
+### Project structure
 
-## 🛡️ Bảo mật & Quyền riêng tư
+```text
+background/background.js       Service worker: shortcuts, script injection, data migration
+content/content-script.js      Picker logic, applying saved items, pausing
+content/picker-ui.js           In-page interface, isolated in a Shadow DOM
+content/selector-generator.js  Builds selectors and readable names
+content/element-hider.js       Hides matches and watches for new content
+content/overlay.css            Styles applied to the page's own elements
+popup/                         Toolbar popup
+shared/store.js                The only code that reads and writes saved items
+icons/                         icon.svg and the PNG sizes Chrome uses
+docs/images/                   Screenshots for this README
+```
 
-- **Không thu thập dữ liệu**: Chỉ lưu selectors do người dùng tạo
-- **Local storage**: Tất cả dữ liệu ở máy người dùng
-- **Quyền tối thiểu**: Chỉ yêu cầu quyền cần thiết:
-  - `activeTab`: Thao tác với tab hiện tại
-  - `scripting`: Inject scripts khi cần
-  - `storage`: Lưu cấu hình
-  - `tabs`: Đọc hostname
+## Known limitations
 
-## 🐛 Xử lý sự cố
+- Chrome doesn't allow extensions to change `chrome://` pages or the Chrome Web Store.
+- Content inside an iframe can't be picked separately. Hide the whole frame instead.
+- Parts inside a web component's shadow root can't be picked separately either.
+- Elements that look alike but share only class names are usually hidden one at a time.
+- If a site changes its layout, a saved item may stop matching. Delete it and pick the element again.
 
-### Phần tử tái xuất hiện
-- **Nguyên nhân**: Selector không ổn định do thay đổi DOM
-- **Giải pháp**: Chọn lại phần tử với selector tốt hơn (ưu tiên ID, data-attributes)
+## Development
 
-### Iframe redirect khi click
-- **Nguyên nhân**: Iframe quảng cáo có event listener redirect
-- **Giải pháp**: ✅ **Đã fix** - Extension tự động chặn redirect và bảo vệ tất cả iframe khi ở selection mode
+There is no build step and there are no dependencies. Load the folder unpacked, and after editing, reload the extension and the page you're testing.
 
-### Phím ESC không hoạt động
-- **Nguyên nhân**: Trang web chặn hoặc override keyboard events
-- **Giải pháp**: ✅ **Đã fix** - Multiple event listeners (document, window, body) + global backup listener
+```bash
+npm run validate   # check that manifest.json parses
+npm run pack       # create hidebox-extension.zip (needs the zip command)
+```
 
-### Popup không kết nối được với content script
-- **Nguyên nhân**: Content script chưa được inject khi popup load
-- **Giải pháp**: ✅ **Đã fix** - Auto-inject content script với ping/pong mechanism
+Contributions are welcome: fork the repository, create a branch, and open a pull request. Please report bugs in [GitHub Issues](https://github.com/nghiaomg/ChromeExtension-HideBox/issues).
 
-### SPA không hoạt động
-- **Nguyên nhân**: Route thay đổi client-side
-- **Giải pháp**: Extension tự động detect và áp lại rules với MutationObserver
+## Roadmap
 
-### Performance
-- Extension được tối ưu để không ảnh hưởng hiệu năng trang
-- Sử dụng CSS `display: none !important` thay vì JavaScript manipulation
-- Debounced MutationObserver để tránh excessive processing
+- [ ] Score selectors by how stable they are
+- [ ] Ready-made templates for popular sites
+- [ ] Rules that depend on screen size
+- [ ] Filtering by text content and attributes
+- [ ] Rule groups (ads, social, navigation)
+- [ ] Firefox and Edge support
+- [ ] Sync through Google Drive or Dropbox
+- [ ] Sharing rules between users
 
-## 📝 Changelog
+## Changelog
 
-### v1.0.0 (2025-08-25)
-- 🎉 Phiên bản đầu tiên
-- ✨ Chế độ chọn phần tử với overlay và tooltip thông tin
-- 🎯 Tạo selector ổn định với 5 strategies (ID → attributes → classes → structure → position)
-- 💾 Lưu tức thì theo domain (click = save ngay lập tức)
-- 🔄 Auto-apply với MutationObserver cho SPA support
-- 🛡️ **Iframe Protection**: Chặn redirect iframe quảng cáo hoàn toàn
-- 📤📥 Xuất/nhập cấu hình JSON với metadata
-- 😴 Snooze domain với auto-cleanup
-- ⌨️ **Enhanced Keyboard**: Multiple ESC listeners + global backup
-- 🔗 **Connection Reliability**: Auto-inject content script với ping/pong
-- 🎨 Modern UI với animations và visual feedback
+### 1.2.0
 
-## 🤝 Đóng góp
+- Redesigned popup, in-page picker and icon, with a dark theme
+- Interface is now in English
+- Each site is stored separately instead of sharing a single 8 KB key
+- `Enter` now hides the highlighted element, `Alt+Z` also resumes, and `Ctrl` + click was removed
+- Fixed the confirmation dialog that couldn't be clicked when a selector matched several elements
+- Fixed hiding an iframe saving HideBox's own overlay instead
+- Fixed rules that stopped working after leaving the picker
+- Fixed one `Ctrl+U` undoing several items
 
-1. Fork repository
-2. Tạo feature branch (`git checkout -b feature/AmazingFeature`)
-3. Commit changes (`git commit -m 'Add some AmazingFeature'`)
-4. Push to branch (`git push origin feature/AmazingFeature`)
-5. Mở Pull Request
+### 1.1.0
 
-## 📄 License
+- Confirmation before applying a broad selector
+- Better compatibility with Tailwind CSS
+- Better error handling and notifications
 
-Distributed under the MIT License. See `LICENSE` for more information.
+### 1.0.0 (2025-08-25)
 
-## 🆘 Hỗ trợ
+- First release: element picker, per-site rules, iframe protection, export and import, snooze
 
-- **Issues**: [GitHub Issues](https://github.com/nghiaomg/ChromeExtension-HideBox/issues)
-- **Discussions**: [GitHub Discussions](https://github.com/nghiaomg/ChromeExtension-HideBox/discussions)
-- **Email**: your.email@example.com
+## License
 
-## ⭐ Roadmap
-
-### 🔥 Đã hoàn thành v1.0.0
-- [x] **Iframe Protection**: Chặn redirect iframe quảng cáo
-- [x] **Enhanced ESC handling**: Multiple listeners để đảm bảo luôn hoạt động
-- [x] **Auto-save on click**: Lưu tức thì khi chọn phần tử
-- [x] **Connection reliability**: Auto-inject content script
-- [x] **Visual feedback**: Animations và notifications
-
-### 🚀 Tính năng tương lai
-- [ ] **Smart Selector Scoring**: Tính điểm độ ổn định cho selector
-- [ ] **Rule Templates**: Template có sẵn cho các site phổ biến (YouTube ads, Facebook sidebar, etc.)
-- [ ] **Responsive Rules**: Ẩn theo kích thước màn hình
-- [ ] **Advanced Filtering**: Lọc theo text content, thuộc tính
-- [ ] **Rule Groups**: Nhóm rules theo chức năng (ads, social, navigation)
-- [ ] **Cross-browser Support**: Hỗ trợ Firefox, Edge
-- [ ] **Cloud Sync**: Đồng bộ rules qua Google Drive/Dropbox
-- [ ] **Rule Sharing**: Chia sẻ rules giữa users
-
----
-
-**Made with ❤️ by [Your Name]**
+Released under the [MIT License](LICENSE).

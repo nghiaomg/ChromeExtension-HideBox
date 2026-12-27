@@ -243,11 +243,6 @@ class ElementHider {
             return;
         }
 
-        if (!element.hasAttribute('data-hidebox-original-display')) {
-            const originalDisplay = getComputedStyle(element).display;
-            element.setAttribute('data-hidebox-original-display', originalDisplay);
-        }
-
         element.classList.add('hidebox-hidden');
         element.setAttribute('data-hidebox-rule-id', rule.id);
         element.setAttribute('data-hidebox-hidden-by', 'HideBox Extension');
@@ -268,12 +263,6 @@ class ElementHider {
         element.removeAttribute('data-hidebox-rule-id');
         element.removeAttribute('data-hidebox-hidden-by');
 
-        const originalDisplay = element.getAttribute('data-hidebox-original-display');
-        if (originalDisplay) {
-            element.style.display = originalDisplay === 'none' ? '' : originalDisplay;
-            element.removeAttribute('data-hidebox-original-display');
-        }
-
         this.removePlaceholder(element);
     }
 
@@ -288,16 +277,7 @@ class ElementHider {
         const placeholder = document.createElement('div');
         placeholder.className = 'hidebox-hidden-placeholder';
         placeholder.setAttribute('data-hidebox-placeholder-for', rule.selector);
-        placeholder.style.cssText = `
-            border: 2px dashed #ccc !important;
-            padding: 10px !important;
-            margin: 5px 0 !important;
-            background: #f9f9f9 !important;
-            color: #666 !important;
-            font-size: 12px !important;
-            text-align: center !important;
-        `;
-        placeholder.textContent = `🙈 Hidden by HideBox: ${rule.note || rule.selector}`;
+        placeholder.textContent = `Hidden by HideBox: ${rule.note || rule.selector}`;
 
         if (element.parentNode) {
             element.parentNode.insertBefore(placeholder, element);
